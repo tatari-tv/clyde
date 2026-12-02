@@ -154,3 +154,48 @@ fn non_directory_parent_returns_error_not_panic() {
 
     assert!(result.is_err(), "a non-directory parent must error, not panic");
 }
+
+#[test]
+fn publish_new_writes_bytes_and_carries_the_given_mtime() {
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("session.jsonl");
+    let mtime = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+
+    publish_new(&target, b"line\n", mtime).unwrap();
+
+    assert_eq!(std::fs::read(&target).unwrap(), b"line\n");
+    assert_eq!(std::fs::metadata(&target).unwrap().modified().unwrap(), mtime);
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert_eq!(leftovers.len(), 1, "no temp file may survive a successful publish");
+}
+
+/// **An existing file is never overwritten**, even when it appeared after the caller checked.
+///
+/// BITES: swap `persist_noclobber` for `persist` and the existing bytes are replaced.
+#[test]
+fn publish_new_refuses_an_existing_file_and_leaves_it_untouched() {
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("session.jsonl");
+    std::fs::write(&target, b"someone else's").unwrap();
+    let before = std::fs::metadata(&target).unwrap().modified().unwrap();
+
+    let err = publish_new(&target, b"mine", std::time::SystemTime::UNIX_EPOCH).expect_err("must refuse");
+
+    let io = err.downcast_ref::<std::io::Error>().expect("source is an io::Error");
+    assert_eq!(io.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&target).unwrap(), b"someone else's");
+    assert_eq!(std::fs::metadata(&target).unwrap().modified().unwrap(), before);
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert_eq!(leftovers.len(), 1, "the refused temp file must be cleaned up");
+}
+
+#[test]
+fn publish_new_fails_when_the_parent_is_missing() {
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("missing").join("session.jsonl");
+
+    let err = publish_new(&target, b"x", std::time::SystemTime::UNIX_EPOCH).expect_err("no parent dir");
+
+    assert!(err.to_string().contains("failed to create temp file"), "got {err}");
+    assert!(!target.exists());
+}
