@@ -25,8 +25,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
-use common::repo::{RepoSource, Resolver};
+use chrono::{DateTime, Utc};
+use common::repo::{ProbeOutcome, RepoSource, Resolved, Resolver};
 use eyre::Result;
 use log::{debug, info};
 use session::parse::SessionGroups;
@@ -174,6 +174,31 @@ pub fn resolve_repos(db: &Db, roots: &[PathBuf]) -> Result<usize> {
     Ok(candidates.len())
 }
 
+/// What the repo chain observes about one cwd, before anything is written: the rule-1 probe and
+/// the four-rule resolution.
+///
+/// The ONE place the chain's steps run, shared by [`apply_chain`] (which persists what it found) and
+/// [`destination_facts`] (which must not write). Two copies of the probe/resolve sequence would be two
+/// answers to "what repo is this cwd", and a session move gates on one and stores the other.
+struct Observation {
+    probe: ProbeOutcome,
+    resolved: Option<Resolved>,
+}
+
+fn observe(
+    db: &Db,
+    resolver: &mut Resolver,
+    cwd: &Path,
+    repos_touched: &BTreeMap<String, u64>,
+    roots: &[PathBuf],
+) -> Observation {
+    // `Resolver::probe` is memoized, so this shares the same pair of `git` invocations `resolve`
+    // makes for rule 1. Rule 2 READS `repo_paths` through `db`; nothing here writes.
+    let probe = resolver.probe(cwd);
+    let resolved = resolver.resolve(cwd, db, repos_touched, roots);
+    Observation { probe, resolved }
+}
+
 /// Run the four-rule chain for one session and persist what it found: the upgrade-only
 /// `sessions.repo` write, plus the learned-path record on a rule-1 hit.
 ///
@@ -185,34 +210,33 @@ fn apply_chain(
     resolver: &mut Resolver,
     session_id: &str,
     cwd: &Path,
-    repos_touched: &std::collections::BTreeMap<String, u64>,
+    repos_touched: &BTreeMap<String, u64>,
     roots: &[PathBuf],
 ) -> Result<()> {
-    // Record the NEGATIVE first, before anything is resolved. This is the observation the routing
-    // gate needs and the only thing that separates the Problem 1 leak (the session ran with no
-    // origin, a remote appeared later, a later probe succeeded) from an ordinary teammate whose
+    let Observation { probe, resolved } = observe(db, resolver, cwd, repos_touched, roots);
+    // Record the NEGATIVE first, before the attribution is written. This is the observation the
+    // routing gate needs and the only thing that separates the Problem 1 leak (the session ran with
+    // no origin, a remote appeared later, a later probe succeeded) from an ordinary teammate whose
     // remote was there all along. clyde always looks AFTER the session ran, so no timestamp
     // comparison can tell those apart: only the earlier FAILED observation can.
     //
     // `Db::record_probe` writes only for a CONCLUSIVE outcome and refuses everything else, so a
     // `safe.directory` refusal, a vanished drive, a blocked root, or a containment rejection records
-    // nothing and locks nothing out. `Resolver::probe` is memoized, so this shares the same pair of
-    // `git` invocations `resolve` below is about to use.
-    let outcome = resolver.probe(cwd);
-    db.record_probe(session_id, &outcome, Utc::now())?;
+    // nothing and locks nothing out.
+    db.record_probe(session_id, &probe, Utc::now())?;
     // Persist the HOST alongside, when the probe resolved one. Without it a later host-policy change
     // could only be applied by a live reprobe, which is the retro-observation defect the probe record
     // exists to close. Rows indexed before v13 keep a NULL host and are handled strip-only. The slug
     // rides with it (schema v14): the pair is what a re-pointed checkout is checked against.
     // An origin git reported but nobody can parse is also a fact about the current remote: without
     // it, a checkout re-pointed at one keeps its old slug's host trust (PR #96 review).
-    if let (Some(host), Some(slug)) = (outcome.resolved_host(), outcome.resolved_slug()) {
+    if let (Some(host), Some(slug)) = (probe.resolved_host(), probe.resolved_slug()) {
         db.record_repo_host(session_id, host, slug)?;
-    } else if outcome == common::repo::ProbeOutcome::UnparseableOrigin {
+    } else if probe == ProbeOutcome::UnparseableOrigin {
         db.record_unparseable_origin(session_id)?;
     }
 
-    let Some(resolved) = resolver.resolve(cwd, db, repos_touched, roots) else {
+    let Some(resolved) = resolved else {
         return Ok(());
     };
     db.upsert_repo(session_id, &resolved)?;
@@ -223,6 +247,95 @@ fn apply_chain(
         db.record_repo_path(&cwd.to_string_lossy(), &resolved.repo, Utc::now())?;
     }
     Ok(())
+}
+
+/// The repo and routing facts a session would carry if its cwd were `cwd`, computed without writing
+/// anything: the columns `Db::relocate` REPLACES, in the form the catalog stores them.
+///
+/// The scope gate (`crate::relocate::scope_gate`) classifies these and the commit writes these, so
+/// the gate and the stored state cannot disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestFacts {
+    /// The live rule-1 probe of the cwd. Kept whole, because [`Self::classifiable`] reads which
+    /// non-answer it was, and the columns below cannot tell `Indeterminate` from `NotARepo`.
+    pub probe: ProbeOutcome,
+    /// The four-rule chain's answer: `repo`, `repo_source`, `repo_rank`. `None` when every rule
+    /// declined, written as the unresolved default (NULL, NULL, rank 99).
+    pub resolved: Option<Resolved>,
+    /// `repo_probe`: the conclusive-negative stamp, `Some` only for `NoOrigin` / `NotARepo`, the
+    /// same rule `Db::record_probe` enforces.
+    pub repo_probe: Option<String>,
+    /// `repo_host`: the host a resolved origin came from.
+    pub repo_host: Option<String>,
+    /// `repo_host_slug`: the slug a resolved origin parsed to, or
+    /// [`common::repo::UNPARSEABLE_ORIGIN_SLUG`] for an origin git reported that does not parse.
+    pub repo_host_slug: Option<String>,
+}
+
+impl DestFacts {
+    fn from_observation(observation: Observation, now: DateTime<Utc>) -> Self {
+        let Observation { probe, resolved } = observation;
+        let repo_probe = probe.is_conclusive_negative().then(|| probe.stamp(now));
+        let repo_host = probe.resolved_host().map(str::to_string);
+        // A replace, not `apply_chain`'s update: `record_unparseable_origin` keeps the old row's host
+        // because the old host was observed at the same cwd. A moved session's old host was observed
+        // somewhere else, so it goes. The pairing refuses Work before the host is read anyway.
+        let repo_host_slug = match &probe {
+            ProbeOutcome::UnparseableOrigin => Some(common::repo::UNPARSEABLE_ORIGIN_SLUG.to_string()),
+            other => other.resolved_slug().map(str::to_string),
+        };
+        Self {
+            probe,
+            resolved,
+            repo_probe,
+            repo_host,
+            repo_host_slug,
+        }
+    }
+
+    /// Whether these facts can be classified at all.
+    ///
+    /// `false` for [`ProbeOutcome::Indeterminate`] (git did not answer: the dir is gone, git is
+    /// absent, `safe.directory` refused) and [`ProbeOutcome::OutsideRoot`] (the containment check
+    /// rejected git's answer). Both record nothing, so the classifier would decide on the rules below
+    /// rule 1, and the next reindex that DOES observe the remote could decide differently. A gate
+    /// that cannot establish the destination's scope refuses rather than guesses.
+    ///
+    /// `Blocked` (the cwd's repo is `$HOME`) IS classifiable: clyde declines it on every pass, so the
+    /// answer the gate sees is the answer every later pass sees.
+    pub fn classifiable(&self) -> bool {
+        !matches!(self.probe, ProbeOutcome::Indeterminate | ProbeOutcome::OutsideRoot)
+    }
+}
+
+/// The [`DestFacts`] for `session_id` if its cwd were `cwd`: the same probe and four-rule chain
+/// [`reindex`] runs, with this session's rule-3 input (`repos_touched`) read from the catalog, and NO
+/// writes -- no probe record, no host, no repo, no learned path.
+///
+/// `now` stamps a conclusive negative, as `Db::record_probe` would. A fresh [`Resolver`] per call, so
+/// the probe is live rather than a memo from an earlier pass.
+pub fn destination_facts(
+    db: &Db,
+    session_id: &str,
+    cwd: &Path,
+    roots: &[PathBuf],
+    now: DateTime<Utc>,
+) -> Result<DestFacts> {
+    debug!(
+        "index::destination_facts: session_id={session_id} cwd={} roots={}",
+        cwd.display(),
+        roots.len()
+    );
+    let repos_touched = db.repos_touched(session_id)?;
+    let mut resolver = Resolver::new();
+    let facts = DestFacts::from_observation(observe(db, &mut resolver, cwd, &repos_touched, roots), now);
+    debug!(
+        "index::destination_facts: session_id={session_id} probe={} repo={:?} classifiable={}",
+        facts.probe.as_str(),
+        facts.resolved.as_ref().map(|r| (&r.repo, r.source)),
+        facts.classifiable()
+    );
+    Ok(facts)
 }
 
 #[cfg(test)]

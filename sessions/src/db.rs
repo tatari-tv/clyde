@@ -1431,6 +1431,11 @@ pub use activity::{IndexedRow, ParseDerivedWrite, SkipKey};
 /// `catalog`/`query`'s own-concern-per-file shape.
 mod repo;
 
+/// The `clyde session move` catalog commit (`Db::relocate`): one transaction that rewrites a row's
+/// location and REPLACES its repo facts. Split out for file-size discipline.
+mod relocate;
+pub use relocate::RelocateRow;
+
 /// The EMPTY policy's fingerprint (schema v14): what a test with no policy of its own records a
 /// decision under and selects candidates with, so the two agree and `scope_policy` stays inert.
 #[cfg(test)]

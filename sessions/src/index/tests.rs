@@ -487,3 +487,163 @@ fn partition_unchanged_reparses_a_session_whose_subagent_grew() {
     assert!(unchanged.is_empty());
     assert_eq!(fresh.keys().collect::<Vec<_>>(), vec!["s"]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// `destination_facts`: the chain's observation of a cwd, with no writes.
+// ---------------------------------------------------------------------------------------------
+
+fn dest_now() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-12-02T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+/// Seed one session at `cwd` through a real reindex and return the db.
+fn indexed_at(tmp: &Path, cwd: &Path, roots: &[PathBuf]) -> Db {
+    let projects = tmp.join("projects");
+    write(
+        &projects.join("proj").join(format!("{UUID_A}.jsonl")),
+        &[&user_message(cwd, UUID_A, "2026-06-21T10:00:00Z")],
+    );
+    let db = Db::open_memory().unwrap();
+    reindex(&db, &projects, roots).unwrap();
+    db
+}
+
+/// The destination's facts are computed, and NOTHING about the session or the learned-path map
+/// changes: not the probe record, not the host, not the repo, not `repo_paths`.
+///
+/// BITES: call `apply_chain` from `destination_facts` instead of `observe` and the row's repo becomes
+/// `tatari-tv/philo` and `repo_paths` learns the target.
+#[test]
+fn destination_facts_observes_the_target_without_writing() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let roots = vec![base.join("repos")];
+    let source = base.join("plain");
+    fs::create_dir_all(&source).unwrap();
+    let target = base.join("elsewhere").join("philo");
+    git_init(&target);
+    add_origin(&target, "git@github.com:tatari-tv/philo.git");
+    let db = indexed_at(&base, &source, &roots);
+    let before = (
+        db.repo_of(UUID_A).unwrap(),
+        db.probe_of(UUID_A).unwrap(),
+        db.scope_evidence(UUID_A).unwrap(),
+    );
+
+    let facts = destination_facts(&db, UUID_A, &target, &roots, dest_now()).unwrap();
+
+    assert_eq!(
+        facts.probe,
+        ProbeOutcome::Resolved {
+            slug: "tatari-tv/philo".to_string(),
+            host: "github.com".to_string()
+        }
+    );
+    assert_eq!(
+        facts.resolved,
+        Some(Resolved {
+            repo: "tatari-tv/philo".to_string(),
+            source: RepoSource::GitOrigin
+        })
+    );
+    assert_eq!(facts.repo_probe, None, "a resolved origin is not a negative");
+    assert_eq!(facts.repo_host.as_deref(), Some("github.com"));
+    assert_eq!(facts.repo_host_slug.as_deref(), Some("tatari-tv/philo"));
+    assert!(facts.classifiable());
+
+    let after = (
+        db.repo_of(UUID_A).unwrap(),
+        db.probe_of(UUID_A).unwrap(),
+        db.scope_evidence(UUID_A).unwrap(),
+    );
+    assert_eq!(after, before, "destination_facts wrote to the session row");
+    assert_eq!(db.repo_for_path(&target), None, "destination_facts learned a path");
+}
+
+/// The facts are the SAME steps `reindex` persists: a session actually indexed at the target ends
+/// up with the repo, probe token, host and slug the facts predicted. Covers a conclusive negative
+/// (a git repo with no origin, under a root, so rule 4 guesses) and a git origin.
+///
+/// BITES: drop the `is_conclusive_negative` guard in `from_observation` and the no-origin case
+/// predicts a stamp for `Resolved`, or stamp nothing and the no-origin case disagrees with reindex.
+#[test]
+fn destination_facts_matches_what_reindex_persists() {
+    for (owner, origin) in [
+        ("tatari-tv", None),
+        ("scottidler", Some("git@github.com:scottidler/loopr.git")),
+    ] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let roots = vec![base.join("repos")];
+        let target = base.join("repos").join(owner).join("thing");
+        git_init(&target);
+        if let Some(url) = origin {
+            add_origin(&target, url);
+        }
+        let probe_db = indexed_at(&base, &base, &roots);
+        let facts = destination_facts(&probe_db, UUID_A, &target, &roots, dest_now()).unwrap();
+
+        let fresh = tempfile::TempDir::new().unwrap();
+        let db = indexed_at(fresh.path(), &target, &roots);
+        let attribution = db.repo_of(UUID_A).unwrap().unwrap();
+        assert_eq!(
+            attribution.repo.as_deref(),
+            facts.resolved.as_ref().map(|r| r.repo.as_str()),
+            "{owner}"
+        );
+        assert_eq!(
+            attribution.source.as_deref(),
+            facts.resolved.as_ref().map(|r| r.source.as_str()),
+            "{owner}"
+        );
+        let stored = db.probe_of(UUID_A).unwrap();
+        assert_eq!(
+            stored.as_deref().and_then(ProbeOutcome::from_stamp),
+            facts.repo_probe.as_deref().and_then(ProbeOutcome::from_stamp),
+            "{owner}: probe token"
+        );
+        assert_eq!(stored.is_some(), facts.repo_probe.is_some(), "{owner}");
+        let evidence = db.scope_evidence(UUID_A).unwrap();
+        assert_eq!(evidence.repo_host, facts.repo_host, "{owner}");
+        assert_eq!(evidence.repo_host_slug, facts.repo_host_slug, "{owner}");
+    }
+}
+
+/// A target git cannot answer about is not classifiable: a vanished dir probes `Indeterminate`.
+#[test]
+fn destination_facts_for_a_missing_dir_is_not_classifiable() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let roots = vec![base.join("repos")];
+    let db = indexed_at(&base, &base, &roots);
+    let facts = destination_facts(&db, UUID_A, &base.join("gone"), &roots, dest_now()).unwrap();
+    assert_eq!(facts.probe, ProbeOutcome::Indeterminate);
+    assert_eq!(
+        facts.repo_probe, None,
+        "an indeterminate probe is never a recorded negative"
+    );
+    assert!(!facts.classifiable());
+}
+
+/// An origin git reports but nobody can parse records the sentinel slug and NO host, so the pairing
+/// refuses Work at the destination.
+#[test]
+fn destination_facts_for_an_unparseable_origin_records_the_sentinel() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let roots = vec![base.join("repos")];
+    let target = base.join("local-origin");
+    git_init(&target);
+    add_origin(&target, "/srv/git/some-local-path");
+    let db = indexed_at(&base, &base, &roots);
+    let facts = destination_facts(&db, UUID_A, &target, &roots, dest_now()).unwrap();
+    assert_eq!(facts.probe, ProbeOutcome::UnparseableOrigin);
+    assert_eq!(
+        facts.repo_host_slug.as_deref(),
+        Some(common::repo::UNPARSEABLE_ORIGIN_SLUG)
+    );
+    assert_eq!(facts.repo_host, None);
+    assert!(facts.classifiable());
+}

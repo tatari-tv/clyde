@@ -16,27 +16,29 @@ pub mod index;
 pub mod llm;
 pub mod mcp;
 pub mod model;
+pub mod relocate;
 pub mod routing;
 pub mod since;
 pub mod stage;
 pub mod transcript;
 
 pub use db::{
-    Db, EfficiencyWrite, EnrichSuccess, OVERRIDE_PERSONAL, OVERRIDE_WORK, RoutingSummary, ScopeOverride, SkipKey,
-    Upsert,
+    Db, EfficiencyWrite, EnrichSuccess, OVERRIDE_PERSONAL, OVERRIDE_WORK, RelocateRow, RoutingSummary, ScopeOverride,
+    SkipKey, Upsert,
 };
 pub use enrich::{EnrichOptions, enrich};
 pub use export::{
     EXPORT_SCHEMA_VERSION, EnrichStatus, ExportBody, ExportBodyMessage, ExportContext, ExportEnvelope, ExportFilters,
     ExportRecord,
 };
-pub use index::{reindex, resolve_repos};
+pub use index::{DestFacts, destination_facts, reindex, resolve_repos};
 pub use llm::{ClaudeCli, Completer, ENRICH_MODEL, ENRICH_PROMPT_VERSION, LlmEnrichment, NARRATE_MODEL, Narrator};
 pub use mcp::{SessionsMcpServer, build_server};
 pub use model::{
     CatalogEntry, EfficiencyCandidate, EnrichDetail, EnrichStats, EnrichSummary, Fallback, Filters, MatchSource,
     ReindexStats, SearchHit, SearchResults, SessionRecord, SortBy, StageStats,
 };
+pub use relocate::{ScopeGate, ScopeRefusal, scope_gate};
 pub use since::{DateTz, parse_since};
 pub use stage::stage_dormant;
 pub use transcript::{transcript_layout, transcript_layout_parts};
