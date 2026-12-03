@@ -22,12 +22,11 @@ tasks:
       # exit as "clean". That is the exact fail-open that made the em-dash lint below a no-op in CI
       # from the day it landed, caught on PR #78 by the status check this one copies.
       #
-      # Drop-guard carve-out, deliberately absent: `rules/rust.md` permits `let _guard = ...` for an
-      # RAII guard whose whole purpose is `Drop`, and this pattern rejects that form. Zero such
-      # bindings exist in the tree today. If one is ever added, WIDEN THIS LINT to admit it. Do not
-      # rename the binding to satisfy a lint that is narrower than the rule it enforces.
+      # Drop-guard carve-out: `rules/rust.md` permits `let _guard = ...` for an RAII guard whose
+      # whole purpose is `Drop`, so a binding named exactly `_guard` is admitted (the session move's
+      # per-session flock is the first). Any other `_name` binding still fails.
       var_status=0
-      grep -rn --include='*.rs' --exclude-dir=target -P '(\blet\s+(mut\s+)?|[(,]\s*|\|\s*|\bfor\s+)_[a-zA-Z]' . || var_status=$?
+      grep -rn --include='*.rs' --exclude-dir=target -P '(\blet\s+(mut\s+)?|[(,]\s*|\|\s*|\bfor\s+)_(?!guard\b)[a-zA-Z]' . || var_status=$?
       case "$var_status" in
         0)
           echo ""

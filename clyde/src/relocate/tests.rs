@@ -138,7 +138,7 @@ fn session_fixture() -> (tempfile::TempDir, Relocation) {
 /// deadline fires.
 #[test]
 fn preflight_refuses_a_fifo_subagent_transcript_without_blocking() {
-    let (_tmp, relocation) = session_fixture();
+    let (tmp, relocation) = session_fixture();
     let fifo = relocation.source_tree().join("subagents").join("agent-a.jsonl");
     mkfifo(&fifo);
     let err = within_deadline(move || {
@@ -148,12 +148,13 @@ fn preflight_refuses_a_fifo_subagent_transcript_without_blocking() {
     });
     assert!(err.contains("is not a regular file"), "{err}");
     assert!(err.contains(&fifo.display().to_string()), "{err}");
+    drop(tmp);
 }
 
 /// The parent transcript gets the same guard.
 #[test]
 fn preflight_refuses_a_fifo_parent_transcript_without_blocking() {
-    let (_tmp, relocation) = session_fixture();
+    let (tmp, relocation) = session_fixture();
     let parent = relocation.source_transcript();
     fs::remove_file(&parent).unwrap();
     mkfifo(&parent);
@@ -164,6 +165,7 @@ fn preflight_refuses_a_fifo_parent_transcript_without_blocking() {
     });
     assert!(err.contains("is not a regular file"), "{err}");
     assert!(err.contains(&parent.display().to_string()), "{err}");
+    drop(tmp);
 }
 
 /// A moved session whose destination `<id>/subagents/` cannot be listed: the staged refresh must

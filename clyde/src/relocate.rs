@@ -82,7 +82,7 @@ pub(crate) fn cmd_move(db: &Db, db_path: &Path, args: MoveArgs) -> Result<()> {
         bail!("cancelled");
     };
     // Held until this function returns: preflight, commit, finish, staged refresh, verify.
-    let _lock = lock::acquire(db_path, &id)?;
+    let _guard = lock::acquire(db_path, &id)?;
     let rec = db
         .get(&id)?
         .ok_or_else(|| eyre::eyre!("session {id} resolved but not found in the catalog"))?;
