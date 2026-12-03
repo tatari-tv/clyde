@@ -167,6 +167,25 @@ fn rewrite_line_replaces_self_references_but_not_lookalikes() {
     assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want);
 }
 
+/// The transcript self-reference ends at a path boundary: a backup named `<id>.jsonl.bak` is a
+/// different file the move does not carry, so its path stays. The same path ending at the closing
+/// quote is the transcript and is rewritten, also later in the same line.
+///
+/// BITES: drop the boundary check in `Reference::find_in` and the `.bak` path is rewritten.
+#[test]
+fn rewrite_line_leaves_a_transcript_lookalike_with_a_longer_name() {
+    let fx = Fixture::new();
+    let backup = fx.source_ref(&format!("{ID}.jsonl.bak"));
+    let transcript = fx.source_ref(&format!("{ID}.jsonl"));
+    let line = serde_json::json!({"a": backup, "b": transcript}).to_string();
+    let want = serde_json::json!({"a": backup, "b": fx.dest_ref(&format!("{ID}.jsonl"))}).to_string();
+    assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want);
+    for suffix in ["2", "-old", "_x"] {
+        let lookalike = serde_json::json!({"a": format!("{transcript}{suffix}")}).to_string();
+        assert_eq!(rewrite_str(&lookalike, &fx.relocation).unwrap(), lookalike, "{suffix}");
+    }
+}
+
 /// The member scan skips every value kind, including brackets, quotes, and a `"cwd"` key text
 /// hidden inside strings and nested containers, and lands on the real top-level cwd span.
 #[test]

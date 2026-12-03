@@ -13,7 +13,8 @@
 //!
 //! Transcript rewrite ([`rewrite_line`]): a top-level `cwd` equal to the session's primary cwd is
 //! replaced by the target, byte-spliced at the span a scan of the validated line reports; the session's
-//! self-references (`<projects>/<old-enc>/<id>/` and `<projects>/<old-enc>/<id>.jsonl`) become
+//! self-references (`<projects>/<old-enc>/<id>/` and `<projects>/<old-enc>/<id>.jsonl`, the latter
+//! only at a path boundary, so `<id>.jsonl.bak` is not one) become
 //! their destination forms. Every other byte is copied unchanged.
 
 use std::fs;
@@ -132,7 +133,37 @@ fn transcript_in(dir: &Path, session_id: &str) -> PathBuf {
 pub struct Rewrite {
     primary_cwd: String,
     target_cwd_json: String,
-    references: Vec<(Vec<u8>, Vec<u8>)>,
+    references: Vec<Reference>,
+}
+
+/// One self-reference substitution.
+#[derive(Debug, Clone)]
+struct Reference {
+    old: Vec<u8>,
+    new: Vec<u8>,
+    /// The match must end at a path boundary: `<old>/<id>.jsonl` must not also rewrite
+    /// `<old>/<id>.jsonl.bak`. The `<id>/` dir prefix is unbounded, since everything under it moves.
+    bounded: bool,
+}
+
+impl Reference {
+    /// The leftmost match at or after `from` that honors the boundary.
+    fn find_in(&self, haystack: &[u8], from: usize) -> Option<usize> {
+        let mut at = from;
+        loop {
+            let candidate = find(haystack, &self.old, at)?;
+            let next = haystack.get(candidate + self.old.len()).copied();
+            if !self.bounded || !next.is_some_and(is_filename_byte) {
+                return Some(candidate);
+            }
+            at = candidate + 1;
+        }
+    }
+}
+
+/// A byte that continues a filename: the `.bak` in `<id>.jsonl.bak`, the `2` in `<id>.jsonl2`.
+fn is_filename_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
 }
 
 impl Rewrite {
@@ -144,11 +175,15 @@ impl Rewrite {
             .to_str()
             .ok_or_else(|| eyre!("destination dir is not UTF-8: {}", dest_dir.display()))?;
         let mut references = Vec::new();
-        for suffix in [format!("{session_id}/"), format!("{session_id}.{TRANSCRIPT_EXT}")] {
-            references.push((
-                json_string_body(&format!("{source}/{suffix}"))?.into_bytes(),
-                json_string_body(&format!("{dest}/{suffix}"))?.into_bytes(),
-            ));
+        for (suffix, bounded) in [
+            (format!("{session_id}/"), false),
+            (format!("{session_id}.{TRANSCRIPT_EXT}"), true),
+        ] {
+            references.push(Reference {
+                old: json_string_body(&format!("{source}/{suffix}"))?.into_bytes(),
+                new: json_string_body(&format!("{dest}/{suffix}"))?.into_bytes(),
+                bounded,
+            });
         }
         Ok(Self {
             primary_cwd: primary_cwd.to_string(),
@@ -381,13 +416,13 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     None
 }
 
-/// Append `segment` to `out`, replacing every occurrence of each `(old, new)` pair, leftmost first.
-fn replace_references(segment: &[u8], references: &[(Vec<u8>, Vec<u8>)], out: &mut Vec<u8>) {
+/// Append `segment` to `out`, replacing every occurrence of each reference, leftmost first.
+fn replace_references(segment: &[u8], references: &[Reference], out: &mut Vec<u8>) {
     let mut cursor = 0;
     loop {
         let next = references
             .iter()
-            .filter_map(|(old, new)| find(segment, old, cursor).map(|at| (at, old.len(), new)))
+            .filter_map(|r| r.find_in(segment, cursor).map(|at| (at, r.old.len(), &r.new)))
             .min_by_key(|(at, ..)| *at);
         match next {
             Some((at, len, new)) => {
