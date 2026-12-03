@@ -55,19 +55,33 @@ What does not move:
 
 `move` is CLI-only. The sessions MCP server stays read-only.
 
-Every refusal happens before the move changes anything and exits 1. (The lazy reindex every
-`clyde session` command runs still happens first and may refresh the catalog from disk;
-`--no-reindex` skips it.) Refusals include: `--to` is not an
-existing directory; `CLAUDE_CODE_PROJECT_DIR_NAME` is set; the session is live (a
-`<claude-dir>/sessions/<pid>.json` names it); the session has no live transcript or no recorded
+Every preflight refusal is read-only: it happens before the move changes anything and exits 1.
+(The lazy reindex every `clyde session` command runs still happens first and may refresh the
+catalog from disk; `--no-reindex` skips it.) Refusals include: `--to` is not an
+existing directory; `CLAUDE_CODE_PROJECT_DIR_NAME` is set; another move of the same session is
+running; the session is live (a `<claude-dir>/sessions/<pid>.json` names it); a transcript or a
+registry entry is not a regular file; the session has no live transcript or no recorded
 `cwd`; the destination project dir already holds that session id; the target's encoded name
 collides with the source's for a different directory; the source and destination scopes differ;
 the session's scope is settled but the target's is still provisional (a later pass could
 reclassify it).
 
-Exit codes: `0` moved, or already in the target (post-commit cleanup problems warn on stderr and
-name each leftover path); `1` nothing moved, or the source grew after the commit and both copies
-were kept; `2` usage errors (clap). An id-shaped argument must resolve to exactly one session and
+Exit codes:
+
+- `0`: moved, or already in the target. Post-commit cleanup problems warn on stderr and name each
+  leftover path.
+- `1`, preflight refusal: nothing changed.
+- `1`, failure after preparation started (writing the copies, the pre-commit re-check, or the
+  catalog commit): the prepared destination copies are rolled back and the source is untouched.
+  If the rollback cannot remove everything, stderr names each path left at the destination.
+- `1`, the catalog commit failed but a concurrent reindex had already pointed the catalog at the
+  prepared copy: both copies are kept, stderr names both paths and says the catalog points at the
+  destination.
+- `1`, the source grew after the commit: both copies are kept and the catalog points at the
+  destination.
+- `2`: usage errors (clap).
+
+An id-shaped argument must resolve to exactly one session and
 never falls through to a text search. Search terms never select a session on their own, even with
 a single hit: with a TTY the hits go to the picker, without one they are printed and the move exits 1. `--no-reindex` skips the lazy reindex.
 
