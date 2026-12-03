@@ -227,3 +227,93 @@ fn commit_failure_rolls_back_otherwise() {
     assert_eq!(commit_failure_step(Some(&elsewhere), DEST), CommitFailure::Rollback);
     assert_eq!(commit_failure_step(None, DEST), CommitFailure::Rollback);
 }
+
+/// Answers no alias; these fixtures have no git origins, so it is never asked.
+struct NoAliases;
+
+impl HostResolver for NoAliases {
+    fn hostname(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+const GATE_SID: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
+
+/// Replace the row's efficiency evidence the way `session reindex` does: `repos_touched` and
+/// `files_edited` from one `outcome_json` blob.
+fn write_evidence(db: &Db, repos: &[(&str, u64)], files_edited: u64) {
+    let touched: serde_json::Map<String, serde_json::Value> = repos
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), serde_json::json!(v)))
+        .collect();
+    let outcome = serde_json::json!({ "repos-touched": touched, "files-edited": files_edited }).to_string();
+    db.set_efficiency_many(&[sessions::EfficiencyWrite {
+        session_id: GATE_SID,
+        efficiency_json: r#"{"session-id":"x","aggregate":{}}"#,
+        cache_read_share: None,
+        tool_errors: 0,
+        cost_usd: 0.0,
+        outcome_json: &outcome,
+    }])
+    .unwrap();
+}
+
+/// A concurrent `session reindex` rewrites the touch set between preflight's gate and the commit:
+/// the session (settled personal by its cwd anchor) passed the gate into an unanchored dir on a
+/// zero-edit touch set, then the efficiency pass records a unanimous work touch set, which makes the
+/// destination read Work. The re-check must refuse.
+///
+/// BITES: drop `check_scope` from `recheck` and it returns `Ok`.
+#[test]
+fn recheck_reruns_the_scope_gate_on_changed_evidence() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let roots = vec![base.join("repos")];
+    let policy = session::ScopePolicy::new(
+        &roots,
+        &[common::repo::ptn::ReposlugPtn::parse("tatari-tv/*").unwrap()],
+    );
+    let source_cwd = base.join("repos/scottidler/notes");
+    let target = base.join("elsewhere/scratch");
+    fs::create_dir_all(&source_cwd).unwrap();
+    fs::create_dir_all(&target).unwrap();
+    let claude_dir = base.join("claude");
+    let projects = claude_dir.join("projects");
+    fs::create_dir_all(claude_dir.join("sessions")).unwrap();
+    let source_dir = projects.join(session::project::encode_dir(&source_cwd));
+    fs::create_dir_all(&source_dir).unwrap();
+    let line = serde_json::json!({
+        "type": "user", "cwd": source_cwd.to_string_lossy(), "timestamp": "2026-06-21T10:00:00Z",
+        "sessionId": GATE_SID, "message": {"content": "hello"},
+    });
+    fs::write(source_dir.join(format!("{GATE_SID}.jsonl")), format!("{line}\n")).unwrap();
+    let db = Db::open_memory().unwrap();
+    sessions::reindex(&db, &projects, &roots).unwrap();
+
+    write_evidence(&db, &[], 0);
+    let facts = sessions::destination_facts(&db, GATE_SID, &target, &roots, Utc::now()).unwrap();
+    let mut hosts = HostPolicy::with_resolver(&[], NoAliases);
+    check_scope(&db, GATE_SID, &target, &facts, &policy, &mut hosts).unwrap();
+
+    let old_cwd = source_cwd.to_string_lossy().into_owned();
+    let relocation = Relocation::new(GATE_SID, &source_dir, &old_cwd, &target).unwrap();
+    let plan = Plan {
+        prior_transcript: relocation.source_transcript().to_string_lossy().into_owned(),
+        relocation,
+        old_cwd,
+        target: target.clone(),
+        facts,
+        claude_dir,
+        staged: None,
+        scope_policy: policy,
+        work_remote_hosts: vec![],
+    };
+    let prepared = prepare(&plan.relocation).unwrap();
+    recheck(&db, &prepared, &plan, &mut hosts).unwrap();
+
+    write_evidence(&db, &[("tatari-tv/philo", 1)], 1);
+    let err = format!("{:#}", recheck(&db, &prepared, &plan, &mut hosts).unwrap_err());
+    assert!(err.contains("scope evidence changed"), "{err}");
+    assert!(err.contains("cross-scope"), "{err}");
+    prepared.abort().unwrap();
+}

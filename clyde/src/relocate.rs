@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use colored::Colorize;
-use common::repo::host::HostPolicy;
+use common::repo::host::{HostPolicy, HostResolver};
 use eyre::{Context, Result, bail};
 use report::fmt::short_id;
 use session::relocate::{Finished, Prepared, Relocation, Rewrite, finish, prepare, rewrite_transcript};
@@ -40,6 +40,10 @@ struct Plan {
     facts: DestFacts,
     claude_dir: PathBuf,
     staged: Option<PathBuf>,
+    /// The scope gate's policy, kept so the pre-commit re-check can run the gate again: a
+    /// concurrent `session reindex` rewrites `outcome_json` (the touch set both sides classify on).
+    scope_policy: session::ScopePolicy,
+    work_remote_hosts: Vec<String>,
 }
 
 enum Preflight {
@@ -149,11 +153,15 @@ fn preflight(db: &Db, cfg: &common::config::Config, rec: &SessionRecord, target:
 
     let facts = sessions::destination_facts(db, id, target, cfg.repo_roots(), Utc::now())?;
     let scope_policy = session::ScopePolicy::new(cfg.repo_roots(), cfg.reposlugs_ptns());
-    let mut hosts = HostPolicy::new(cfg.work_remote_hosts());
-    match sessions::scope_gate(db, id, target, &facts, &scope_policy, &mut hosts)? {
-        ScopeGate::Allowed { .. } => {}
-        ScopeGate::Refused(refusal) => return Err(eyre::eyre!("{refusal}")),
-    }
+    let work_remote_hosts = cfg.work_remote_hosts().to_vec();
+    check_scope(
+        db,
+        id,
+        target,
+        &facts,
+        &scope_policy,
+        &mut HostPolicy::new(&work_remote_hosts),
+    )?;
 
     Ok(Preflight::Ready(Box::new(Plan {
         relocation,
@@ -163,7 +171,24 @@ fn preflight(db: &Db, cfg: &common::config::Config, rec: &SessionRecord, target:
         facts,
         claude_dir,
         staged: rec.staged_path.clone(),
+        scope_policy,
+        work_remote_hosts,
     })))
+}
+
+/// The scope gate as a refusal: `Err` carries the operator-facing reason.
+fn check_scope<R: HostResolver>(
+    db: &Db,
+    id: &str,
+    target: &Path,
+    facts: &DestFacts,
+    scope_policy: &session::ScopePolicy,
+    hosts: &mut HostPolicy<R>,
+) -> Result<()> {
+    match sessions::scope_gate(db, id, target, facts, scope_policy, hosts)? {
+        ScopeGate::Allowed { .. } => Ok(()),
+        ScopeGate::Refused(refusal) => Err(eyre::eyre!("{refusal}")),
+    }
 }
 
 /// `(projects root, claude dir)` from the row's project dir: the root is its parent and the claude
@@ -225,7 +250,7 @@ fn execute(db: &Db, plan: Plan) -> Result<()> {
     let id = plan.relocation.session_id().to_string();
     let prepared = prepare(&plan.relocation)?;
 
-    if let Err(e) = recheck(&prepared, &plan) {
+    if let Err(e) = recheck(db, &prepared, &plan, &mut HostPolicy::new(&plan.work_remote_hosts)) {
         return Err(rollback(prepared, e));
     }
 
@@ -307,9 +332,20 @@ fn execute(db: &Db, plan: Plan) -> Result<()> {
     Ok(())
 }
 
-/// Step 3's re-check: the live guard again, and the source unchanged since the snapshot.
-fn recheck(prepared: &Prepared, plan: &Plan) -> Result<()> {
+/// Step 3's re-check: the live guard again, the scope gate again, and the source unchanged since
+/// the snapshot. The gate re-runs because a concurrent `session reindex` can rewrite the touch set
+/// (`outcome_json`) it classified on; this narrows that window to the re-check -> commit gap.
+fn recheck<R: HostResolver>(db: &Db, prepared: &Prepared, plan: &Plan, hosts: &mut HostPolicy<R>) -> Result<()> {
     refuse_if_live(&plan.claude_dir, plan.relocation.session_id())?;
+    check_scope(
+        db,
+        plan.relocation.session_id(),
+        &plan.target,
+        &plan.facts,
+        &plan.scope_policy,
+        hosts,
+    )
+    .wrap_err("the session's scope evidence changed during the move")?;
     let changed = prepared.changed_sources()?;
     if !changed.is_empty() {
         bail!(
