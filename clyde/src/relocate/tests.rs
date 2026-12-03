@@ -95,6 +95,25 @@ fn verify_step_reapplies_when_only_the_transcript_reverted() {
     );
 }
 
+/// Each drift field alone triggers a re-apply: only the cwd, then only the project dir.
+///
+/// BITES: join any two drift comparisons with `&&` instead of `||` and the single-field drift
+/// returns `Holds`.
+#[test]
+fn verify_step_reapplies_on_any_single_drifted_field() {
+    let cwd_only = record("/w/old", "/p/-w-new", DEST);
+    let project_only = record("/w/new", "/p/-w-old", DEST);
+    for now in [cwd_only, project_only] {
+        assert_eq!(
+            verify_step(&now, &row(), SOURCE, None),
+            VerifyStep::Reapply {
+                expected: DEST.to_string()
+            },
+            "{now:?}"
+        );
+    }
+}
+
 /// Another move of the same id committed after this one: its row names a third transcript. This
 /// move must not overwrite it.
 ///
