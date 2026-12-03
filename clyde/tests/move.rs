@@ -426,6 +426,28 @@ fn moving_to_the_current_cwd_is_a_noop_exit_0() {
     assert_eq!(fx.row(SID_ALPHA), before);
 }
 
+/// The recorded cwd is a symlink whose name encodes like its own target: moving to the target is
+/// "already there", not a collision, because the canonical paths match.
+///
+/// BITES: require both the literal and the canonical comparison (`||` -> `&&`) and this refuses
+/// as an encoding collision.
+#[test]
+fn moving_to_the_physical_path_of_a_symlinked_cwd_is_a_noop_exit_0() {
+    let fx = Fixture::new();
+    let dst = fx.dir("link/a/b");
+    let src = fx.root().join("link/a-b");
+    std::os::unix::fs::symlink(&dst, &src).unwrap();
+    assert_eq!(session::project::encode_dir(&src), session::project::encode_dir(&dst));
+    fx.seed(SID_ALPHA, &src, "migrate the kubernetes ingress");
+    fx.reindex();
+    let before = fx.row(SID_ALPHA);
+
+    let out = fx.mv(&[SID_ALPHA], &dst);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(stdout(&out).trim(), format!("already in {}", dst.display()));
+    assert_eq!(fx.row(SID_ALPHA), before);
+}
+
 #[test]
 fn encoding_collision_with_a_different_cwd_refuses() {
     let fx = Fixture::new();

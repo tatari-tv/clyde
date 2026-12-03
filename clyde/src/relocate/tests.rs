@@ -79,6 +79,22 @@ fn verify_step_reapplies_a_row_a_reindex_reverted() {
     );
 }
 
+/// Only the transcript path drifted back to this move's source; cwd, project dir and repo still
+/// match. That alone is a revert to re-apply.
+///
+/// BITES: make the transcript comparison require another field to drift too (`||` -> `&&`) and
+/// this returns `Holds`, leaving the row on a deleted transcript.
+#[test]
+fn verify_step_reapplies_when_only_the_transcript_reverted() {
+    let now = record("/w/new", "/p/-w-new", SOURCE);
+    assert_eq!(
+        verify_step(&now, &row(), SOURCE, None),
+        VerifyStep::Reapply {
+            expected: SOURCE.to_string()
+        }
+    );
+}
+
 /// Another move of the same id committed after this one: its row names a third transcript. This
 /// move must not overwrite it.
 ///
@@ -208,6 +224,35 @@ fn copy_staged_treats_a_missing_subagents_dir_as_absent() {
 
     copy_staged(&relocation, &staged).unwrap();
     assert_eq!(fs::read(staged.join(format!("{FIXTURE_SID}.jsonl"))).unwrap(), b"{}\n");
+}
+
+/// The staged refresh copies both kinds of subagent file and nothing else.
+///
+/// BITES: require a name to end in both `.jsonl` and `.meta.json` (`||` -> `&&`) and neither is
+/// copied.
+#[test]
+fn copy_staged_copies_subagent_transcripts_and_meta() {
+    let (tmp, relocation) = session_fixture();
+    let subagents = relocation.dest_tree().join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    fs::write(relocation.dest_transcript(), "{}\n").unwrap();
+    fs::write(subagents.join("agent-a.jsonl"), "{\"a\":1}\n").unwrap();
+    fs::write(subagents.join("agent-a.meta.json"), "{\"m\":1}").unwrap();
+    fs::write(subagents.join("notes.txt"), "skip").unwrap();
+    let staged = tmp.path().join("staged");
+    fs::create_dir_all(&staged).unwrap();
+
+    copy_staged(&relocation, &staged).unwrap();
+    let staged_subagents = staged.join("subagents");
+    assert_eq!(
+        fs::read(staged_subagents.join("agent-a.jsonl")).unwrap(),
+        b"{\"a\":1}\n"
+    );
+    assert_eq!(
+        fs::read(staged_subagents.join("agent-a.meta.json")).unwrap(),
+        b"{\"m\":1}"
+    );
+    assert!(!staged_subagents.join("notes.txt").exists());
 }
 
 /// A concurrent reindex indexed the prepared copy before the commit: the row names the
