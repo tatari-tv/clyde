@@ -124,8 +124,10 @@ pub enum SessionsCommand {
     ///
     /// QUERY is an id, a unique id prefix, or search terms. An id-shaped argument (hex digits and
     /// `-`) must resolve to exactly one session: unlike `resume`, it never falls through to a text
-    /// search. Every refusal (a live session, an occupied destination, a cross work/personal move,
-    /// ...) happens before anything changes and exits 1. Prints `moved <id> <old-cwd> -> <new-cwd>`.
+    /// search. Every preflight refusal (a live session, an occupied destination, a cross
+    /// work/personal move, ...) exits 1 before any session file is relocated. The lazy reindex may
+    /// still refresh the catalog first; `--no-reindex` skips it. Prints
+    /// `moved <id> <old-cwd> -> <new-cwd>`.
     #[command(verbatim_doc_comment)]
     Move(MoveArgs),
     /// Set tags on a session (replaces existing).
