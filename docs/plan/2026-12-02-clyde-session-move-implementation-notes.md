@@ -157,3 +157,10 @@ Source: CodeRabbit's review threads on the session move PR, each claim checked a
 ### Notes
 - `check_transcripts_parse` still maps any `read_dir` error on the source `subagents/` to "absent", the same shape `PRRT_kwDOTBSTU86-77Gn` flagged on the staged side. Not changed here (out of the finding's scope); an unreadable source dir fails in `prepare`'s snapshot walk, before anything is written.
 - One `cargo fmt` commit (`8f1c456`) rides at the end.
+
+### Follow-up: `PRRT_kwDOTBSTU86-77HD` closed atomically
+- `03403f8` did not close the race: the re-check ends before `Db::relocate`'s transaction opens, and the move lock does not cover reindex writes.
+- `sessions/src/db/relocate.rs` adds `GateEvidence` (the source-side gate inputs, all `sessions` columns: `cwd`, `repo`, `repo_source`, `outcome_json`, `repo_probe`, `repo_host`, `repo_host_slug`, `scope_override`) and `Db::gate_evidence`, one read. `scope_gate` now classifies from that one read and returns it in `ScopeGate::Allowed { evidence, .. }`.
+- `Db::relocate` takes `Option<&GateEvidence>` and adds NULL-safe `IS` terms for every column to the same UPDATE's WHERE. A mismatch matches 0 rows, writes nothing, and errors; the caller rolls back like a lost CAS, and `commit_failure_step`'s keep-both still applies.
+- `recheck` keeps the gate re-run (clean refusal in the common case) and returns the evidence it classified on; the commit holds the row to it. Step 8's re-apply passes `None`: it runs after the commit to undo a reindex that rewrote `repo`.
+- Tests (`sessions/src/db/relocate/tests.rs`): `relocate_refuses_when_outcome_json_changed_after_the_gate`, `relocate_refuses_when_scope_override_changed_after_the_gate` (both assert the row, its untouched columns, and its gate inputs are unchanged), `relocate_commits_when_the_gate_evidence_still_holds` (NULL `outcome_json`). Bites: dropping the evidence terms fails both refusal tests; `outcome_json = ?` instead of `IS` fails the commit test; dropping only `scope_override IS ?20` fails the override test.

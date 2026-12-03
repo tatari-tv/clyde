@@ -18,15 +18,20 @@ use eyre::{Result, eyre};
 use log::debug;
 use session::{Decision, ScopePolicy};
 
-use crate::db::{Db, ScopeEvidence};
+use crate::db::{Db, EvidenceRow, GateEvidence, ScopeEvidence, evidence_from_row};
 use crate::index::DestFacts;
 use crate::routing::{RowDecision, classify_row};
 
 /// The gate's verdict on one proposed move.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeGate {
-    /// Both sides classify to the same scope.
-    Allowed { source: Decision, destination: Decision },
+    /// Both sides classify to the same scope. `evidence` is the source row exactly as the gate read
+    /// it: `Db::relocate` takes it back and commits only while the row still holds it.
+    Allowed {
+        source: Decision,
+        destination: Decision,
+        evidence: GateEvidence,
+    },
     /// The move must not happen; nothing has been written.
     Refused(ScopeRefusal),
 }
@@ -107,10 +112,21 @@ pub fn scope_gate<R: HostResolver>(
     let target = target_cwd
         .to_str()
         .ok_or_else(|| eyre!("target directory is not UTF-8: {}", target_cwd.display()))?;
-    let record = db
-        .get(session_id)?
+    // ONE read of every source-side input, so the evidence handed back for the commit's
+    // compare-and-swap is exactly what was classified.
+    let gate_evidence = db
+        .gate_evidence(session_id)?
         .ok_or_else(|| eyre!("session {session_id} is not in the catalog"))?;
-    let evidence = db.scope_evidence(session_id)?;
+    let evidence = evidence_from_row(
+        session_id,
+        &EvidenceRow {
+            outcome_json: gate_evidence.outcome_json.clone(),
+            repo_probe: gate_evidence.repo_probe.clone(),
+            repo_host: gate_evidence.repo_host.clone(),
+            repo_host_slug: gate_evidence.repo_host_slug.clone(),
+            scope_override: gate_evidence.scope_override.clone(),
+        },
+    );
 
     if !facts.classifiable() {
         debug!(
@@ -124,9 +140,9 @@ pub fn scope_gate<R: HostResolver>(
 
     let RowDecision { decision: source, .. } = classify_row(
         session_id,
-        record.cwd.as_deref(),
-        record.repo.as_deref(),
-        record.repo_source.as_deref(),
+        gate_evidence.cwd.as_deref(),
+        gate_evidence.repo.as_deref(),
+        gate_evidence.repo_source.as_deref(),
         &evidence,
         scope_policy,
         hosts,
@@ -166,7 +182,11 @@ pub fn scope_gate<R: HostResolver>(
     if source.settled && !destination.settled {
         return Ok(ScopeGate::Refused(ScopeRefusal::Provisional { source, destination }));
     }
-    Ok(ScopeGate::Allowed { source, destination })
+    Ok(ScopeGate::Allowed {
+        source,
+        destination,
+        evidence: gate_evidence,
+    })
 }
 
 #[cfg(test)]

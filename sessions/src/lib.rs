@@ -23,8 +23,8 @@ pub mod stage;
 pub mod transcript;
 
 pub use db::{
-    Db, EfficiencyWrite, EnrichSuccess, OVERRIDE_PERSONAL, OVERRIDE_WORK, RelocateRow, RoutingSummary, ScopeOverride,
-    SkipKey, Upsert,
+    Db, EfficiencyWrite, EnrichSuccess, GateEvidence, OVERRIDE_PERSONAL, OVERRIDE_WORK, RelocateRow, RoutingSummary,
+    ScopeOverride, SkipKey, Upsert,
 };
 pub use enrich::{EnrichOptions, enrich};
 pub use export::{

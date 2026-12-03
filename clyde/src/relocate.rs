@@ -19,7 +19,7 @@ use common::repo::host::{HostPolicy, HostResolver};
 use eyre::{Context, Result, bail};
 use report::fmt::short_id;
 use session::relocate::{Finished, Prepared, Relocation, Rewrite, finish, prepare, rewrite_transcript};
-use sessions::{Db, DestFacts, RelocateRow, ScopeGate, SessionRecord};
+use sessions::{Db, DestFacts, GateEvidence, RelocateRow, ScopeGate, SessionRecord};
 
 use crate::cli::MoveArgs;
 use crate::resume::{AutoPick, resolve_query_with, settle};
@@ -176,7 +176,8 @@ fn preflight(db: &Db, cfg: &common::config::Config, rec: &SessionRecord, target:
     })))
 }
 
-/// The scope gate as a refusal: `Err` carries the operator-facing reason.
+/// The scope gate as a refusal: `Err` carries the operator-facing reason. `Ok` carries the source
+/// evidence the gate classified on, for the commit's compare-and-swap.
 fn check_scope<R: HostResolver>(
     db: &Db,
     id: &str,
@@ -184,9 +185,9 @@ fn check_scope<R: HostResolver>(
     facts: &DestFacts,
     scope_policy: &session::ScopePolicy,
     hosts: &mut HostPolicy<R>,
-) -> Result<()> {
+) -> Result<GateEvidence> {
     match sessions::scope_gate(db, id, target, facts, scope_policy, hosts)? {
-        ScopeGate::Allowed { .. } => Ok(()),
+        ScopeGate::Allowed { evidence, .. } => Ok(evidence),
         ScopeGate::Refused(refusal) => Err(eyre::eyre!("{refusal}")),
     }
 }
@@ -250,9 +251,10 @@ fn execute(db: &Db, plan: Plan) -> Result<()> {
     let id = plan.relocation.session_id().to_string();
     let prepared = prepare(&plan.relocation)?;
 
-    if let Err(e) = recheck(db, &prepared, &plan, &mut HostPolicy::new(&plan.work_remote_hosts)) {
-        return Err(rollback(prepared, e));
-    }
+    let evidence = match recheck(db, &prepared, &plan, &mut HostPolicy::new(&plan.work_remote_hosts)) {
+        Ok(evidence) => evidence,
+        Err(e) => return Err(rollback(prepared, e)),
+    };
 
     let row = RelocateRow {
         cwd: plan.target.to_string_lossy().into_owned(),
@@ -260,7 +262,9 @@ fn execute(db: &Db, plan: Plan) -> Result<()> {
         transcript_path: plan.relocation.dest_transcript().to_string_lossy().into_owned(),
         facts: plan.facts.clone(),
     };
-    if let Err(e) = db.relocate(&id, &plan.prior_transcript, &row) {
+    // The compare-and-swap covers the transcript AND every gate input, atomically: a reindex or an
+    // override landing after the re-check fails the commit instead of slipping past the gate.
+    if let Err(e) = db.relocate(&id, &plan.prior_transcript, Some(&evidence), &row) {
         let now = match db.get(&id) {
             Ok(now) => now,
             Err(read_err) => {
@@ -334,10 +338,17 @@ fn execute(db: &Db, plan: Plan) -> Result<()> {
 
 /// Step 3's re-check: the live guard again, the scope gate again, and the source unchanged since
 /// the snapshot. The gate re-runs because a concurrent `session reindex` can rewrite the touch set
-/// (`outcome_json`) it classified on; this narrows that window to the re-check -> commit gap.
-fn recheck<R: HostResolver>(db: &Db, prepared: &Prepared, plan: &Plan, hosts: &mut HostPolicy<R>) -> Result<()> {
+/// (`outcome_json`) it classified on; that gives a clean refusal in the common case. The evidence
+/// it returns is what the commit's compare-and-swap holds the row to, which closes the
+/// re-check -> commit gap.
+fn recheck<R: HostResolver>(
+    db: &Db,
+    prepared: &Prepared,
+    plan: &Plan,
+    hosts: &mut HostPolicy<R>,
+) -> Result<GateEvidence> {
     refuse_if_live(&plan.claude_dir, plan.relocation.session_id())?;
-    check_scope(
+    let evidence = check_scope(
         db,
         plan.relocation.session_id(),
         &plan.target,
@@ -357,7 +368,7 @@ fn recheck<R: HostResolver>(db: &Db, prepared: &Prepared, plan: &Plan, hosts: &m
                 .join(", ")
         );
     }
-    Ok(())
+    Ok(evidence)
 }
 
 /// Abort before the commit, folding a failed rollback into the error that caused it.
@@ -508,7 +519,9 @@ fn verify(db: &Db, id: &str, row: &RelocateRow, plan: &Plan) {
              was left as is",
             transcript.display()
         )),
-        VerifyStep::Reapply { expected } => match db.relocate(id, &expected, row) {
+        // No evidence check: the re-apply exists to undo a reindex that rewrote `repo` after the
+        // commit, and the gate already held at the commit.
+        VerifyStep::Reapply { expected } => match db.relocate(id, &expected, None, row) {
             Ok(()) => warn("a concurrent reindex overwrote the moved row; re-applied it once"),
             Err(e) => warn(&format!(
                 "a concurrent reindex overwrote the moved row and re-applying it failed: {e:#}"

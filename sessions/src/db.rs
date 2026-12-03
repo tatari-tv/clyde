@@ -1411,6 +1411,7 @@ mod migrate;
 /// `Db::enrich_summary`, plus schema v12's `scope_version`. Split out for file-size discipline,
 /// mirroring `catalog`/`query`/`repo`/`activity`.
 mod enrich;
+pub(crate) use enrich::{EvidenceRow, evidence_from_row};
 pub use enrich::{RoutingRow, ScopeEvidence};
 
 /// Schema v13's routing state: the conclusive-probe record (`Db::record_probe`, `Db::probe_of`,
@@ -1434,7 +1435,7 @@ mod repo;
 /// The `clyde session move` catalog commit (`Db::relocate`): one transaction that rewrites a row's
 /// location and REPLACES its repo facts. Split out for file-size discipline.
 mod relocate;
-pub use relocate::RelocateRow;
+pub use relocate::{GateEvidence, RelocateRow};
 
 /// The EMPTY policy's fingerprint (schema v14): what a test with no policy of its own records a
 /// decision under and selects candidates with, so the two agree and `scope_policy` stays inert.

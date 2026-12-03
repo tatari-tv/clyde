@@ -5,7 +5,7 @@
 
 use eyre::{Result, bail};
 use log::debug;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::Db;
 use crate::index::DestFacts;
@@ -28,7 +28,53 @@ pub struct RelocateRow {
     pub facts: DestFacts,
 }
 
+/// The `sessions` row columns the scope gate classifies the source on, exactly as stored. The
+/// gate reads them in one query and [`Db::relocate`] compares every one of them inside its
+/// transaction, so a write that lands between the gate and the commit (a concurrent `session
+/// reindex` rewriting `outcome_json` or `repo`, an operator setting `scope_override`) fails the
+/// commit instead of moving the session on evidence the gate never saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateEvidence {
+    pub cwd: Option<String>,
+    pub repo: Option<String>,
+    pub repo_source: Option<String>,
+    pub outcome_json: Option<String>,
+    pub repo_probe: Option<String>,
+    pub repo_host: Option<String>,
+    pub repo_host_slug: Option<String>,
+    pub scope_override: Option<String>,
+}
+
 impl Db {
+    /// The gate's inputs for `session_id` in ONE read, or `None` when the row is absent.
+    pub fn gate_evidence(&self, session_id: &str) -> Result<Option<GateEvidence>> {
+        let evidence = self
+            .conn
+            .query_row(
+                "SELECT cwd, repo, repo_source, outcome_json, repo_probe, repo_host, repo_host_slug, \
+                 scope_override FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| {
+                    Ok(GateEvidence {
+                        cwd: r.get(0)?,
+                        repo: r.get(1)?,
+                        repo_source: r.get(2)?,
+                        outcome_json: r.get(3)?,
+                        repo_probe: r.get(4)?,
+                        repo_host: r.get(5)?,
+                        repo_host_slug: r.get(6)?,
+                        scope_override: r.get(7)?,
+                    })
+                },
+            )
+            .optional()?;
+        debug!(
+            "Db::gate_evidence: session_id={session_id} present={}",
+            evidence.is_some()
+        );
+        Ok(evidence)
+    }
+
     /// Point `session_id`'s row at its relocated transcript, in ONE transaction: `cwd`,
     /// `project_dir`, `transcript_path`, `archived = 0`, and the destination's `repo`,
     /// `repo_source`, `repo_rank`, `repo_probe`, `repo_host`, `repo_host_slug`.
@@ -53,7 +99,19 @@ impl Db {
     /// prepared any files. A concurrent move of the same id that committed first has changed it, so
     /// this one matches 0 rows, writes nothing, and errors, which rolls its files back instead of
     /// overwriting the winner's row.
-    pub fn relocate(&self, session_id: &str, expected_transcript: &str, row: &RelocateRow) -> Result<()> {
+    ///
+    /// **And on the scope gate's inputs**, when `expected_evidence` is given: every [`GateEvidence`]
+    /// column must still hold the value the gate classified on (NULL-safe `IS`), checked in the same
+    /// statement as the write. A mismatch matches 0 rows and errors like a lost CAS. The move's
+    /// commit always passes it; step 8's re-apply passes `None`, because it runs after the commit
+    /// precisely to undo a reindex that rewrote `repo`.
+    pub fn relocate(
+        &self,
+        session_id: &str,
+        expected_transcript: &str,
+        expected_evidence: Option<&GateEvidence>,
+        row: &RelocateRow,
+    ) -> Result<()> {
         let facts = &row.facts;
         let (repo, repo_source, repo_rank) = match &facts.resolved {
             Some(resolved) => (
@@ -69,10 +127,14 @@ impl Db {
             row.cwd, row.project_dir, facts.repo_probe, facts.repo_host, facts.repo_host_slug
         );
         let tx = self.conn.unchecked_transaction()?;
+        let gate = expected_evidence.is_some();
+        let e = expected_evidence;
         let n = tx.execute(
             "UPDATE sessions SET cwd = ?2, project_dir = ?3, transcript_path = ?4, archived = 0, \
              repo = ?5, repo_source = ?6, repo_rank = ?7, repo_probe = ?8, repo_host = ?9, \
-             repo_host_slug = ?10 WHERE session_id = ?1 AND transcript_path = ?11",
+             repo_host_slug = ?10 WHERE session_id = ?1 AND transcript_path = ?11 \
+             AND (NOT ?12 OR (cwd IS ?13 AND repo IS ?14 AND repo_source IS ?15 AND outcome_json IS ?16 \
+             AND repo_probe IS ?17 AND repo_host IS ?18 AND repo_host_slug IS ?19 AND scope_override IS ?20))",
             params![
                 session_id,
                 row.cwd,
@@ -85,12 +147,22 @@ impl Db {
                 facts.repo_host,
                 facts.repo_host_slug,
                 expected_transcript,
+                gate,
+                e.and_then(|e| e.cwd.as_deref()),
+                e.and_then(|e| e.repo.as_deref()),
+                e.and_then(|e| e.repo_source.as_deref()),
+                e.and_then(|e| e.outcome_json.as_deref()),
+                e.and_then(|e| e.repo_probe.as_deref()),
+                e.and_then(|e| e.repo_host.as_deref()),
+                e.and_then(|e| e.repo_host_slug.as_deref()),
+                e.and_then(|e| e.scope_override.as_deref()),
             ],
         )?;
         if n != 1 {
             bail!(
                 "relocate: session {session_id} with transcript_path {expected_transcript} matched {n} catalog \
-                 rows, expected exactly 1 (absent, or another writer moved it); nothing written"
+                 rows, expected exactly 1 (absent, another writer moved it, or its scope evidence changed \
+                 since the gate); nothing written"
             );
         }
         tx.commit()?;

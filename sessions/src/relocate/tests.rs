@@ -149,7 +149,9 @@ fn gate_allows_unanchored_work_origin_into_a_work_anchored_dir() {
     let target = fx.plain("repos/tatari-tv/philo");
     let db = fx.index_session_at(&source);
     match fx.gate(&db, &target) {
-        ScopeGate::Allowed { source, destination } => {
+        ScopeGate::Allowed {
+            source, destination, ..
+        } => {
             assert_eq!(source.scope, Scope::Work);
             assert_eq!(source.basis, Basis::GitOrigin);
             assert_eq!(destination.scope, Scope::Work);
@@ -293,10 +295,11 @@ fn relocated_row_survives_reconcile_and_reindex() {
     assert_eq!(override_before.len(), 1);
 
     let facts = destination_facts(&db, UUID_A, &target, &fx.roots(), now()).unwrap();
-    assert!(matches!(
-        scope_gate(&db, UUID_A, &target, &facts, &fx.policy(), &mut hosts()).unwrap(),
-        ScopeGate::Allowed { .. }
-    ));
+    let ScopeGate::Allowed { evidence, .. } =
+        scope_gate(&db, UUID_A, &target, &facts, &fx.policy(), &mut hosts()).unwrap()
+    else {
+        panic!("expected Allowed");
+    };
     let relocation = session::relocate::Relocation::new(
         UUID_A,
         Path::new(&before.project_dir),
@@ -308,6 +311,7 @@ fn relocated_row_survives_reconcile_and_reindex() {
     db.relocate(
         UUID_A,
         before.transcript_path.to_str().unwrap(),
+        Some(&evidence),
         &RelocateRow {
             cwd: target.to_str().unwrap().to_string(),
             project_dir: relocation.dest_dir().to_str().unwrap().to_string(),
