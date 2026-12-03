@@ -3,7 +3,8 @@
 //! Claude Code registers each running process as `<claude-dir>/sessions/<pid>.json` carrying the
 //! `sessionId` it has open. A file naming this session whose pid answers `kill(pid, 0)` (success, or
 //! `EPERM`, which means the process exists but belongs to someone else) means the session is live.
-//! Every doubt refuses: a missing registry dir, an unreadable or unparseable file, a matching file
+//! Every doubt refuses: a missing registry dir, a non-regular `.json` entry (never opened, since a
+//! FIFO would block the read), an unreadable or unparseable file, a matching file
 //! with no usable pid. A stale file left by a dead pid with a reused number also refuses; the
 //! refusal names the file so the operator can delete it.
 
@@ -67,6 +68,22 @@ pub(crate) fn check(claude_dir: &Path, session_id: &str) -> LiveGuard {
 }
 
 fn check_file(path: &Path, session_id: &str) -> LiveGuard {
+    // Before the read: `fs::read` on a FIFO blocks until a writer shows up.
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => {
+            return LiveGuard::Refused(format!(
+                "cannot check for a running session: {} is not a regular file",
+                path.display()
+            ));
+        }
+        Err(e) => {
+            return LiveGuard::Refused(format!(
+                "cannot check for a running session: {} is not readable ({e})",
+                path.display()
+            ));
+        }
+    }
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) => {

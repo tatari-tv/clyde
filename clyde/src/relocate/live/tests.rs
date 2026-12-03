@@ -64,3 +64,20 @@ fn matching_file_without_a_usable_pid_refuses() {
         assert!(matches!(check(tmp.path(), SID), LiveGuard::Refused(r) if r.contains("no usable pid")));
     }
 }
+
+/// A FIFO named `*.json` in the registry is refused by path, without opening it.
+///
+/// BITES: drop the regular-file check in `check_file` and `fs::read` blocks on the FIFO, so the
+/// deadline fires.
+#[test]
+fn fifo_registry_entry_refuses_without_blocking() {
+    let tmp = claude_dir_with(&[]);
+    let fifo = sessions_dir(tmp.path()).join("1.json");
+    crate::relocate::tests::mkfifo(&fifo);
+    let claude_dir = tmp.path().to_path_buf();
+    let verdict = crate::relocate::tests::within_deadline(move || check(&claude_dir, SID));
+    assert!(
+        matches!(&verdict, LiveGuard::Refused(r) if r.contains("is not a regular file") && r.contains(&fifo.display().to_string())),
+        "{verdict:?}"
+    );
+}
