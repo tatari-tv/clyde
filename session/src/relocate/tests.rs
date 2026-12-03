@@ -569,6 +569,31 @@ fn changed_sources_sees_a_file_added_under_the_session_dir() {
     prepared.abort().unwrap();
 }
 
+/// A removed file, a changed file, and an added file each show up once, by path.
+#[test]
+fn changed_sources_reports_removed_changed_and_added_once_each() {
+    let fx = Fixture::new();
+    populate_full_source(&fx);
+    let r = &fx.relocation;
+    let prepared = prepare(r).unwrap();
+    let tree = r.source_tree();
+    let removed = tree.join("tool-results/abc.txt");
+    let changed = tree.join("subagents/agent-a1.jsonl");
+    let added = tree.join("tool-results/new.txt");
+    fs::remove_file(&removed).unwrap();
+    let mut grown = fs::read(&changed).unwrap();
+    grown.extend_from_slice(b"{}\n");
+    fs::write(&changed, &grown).unwrap();
+    fs::write(&added, b"late").unwrap();
+
+    let mut got = prepared.changed_sources().unwrap();
+    got.sort();
+    let mut want = vec![removed, changed, added];
+    want.sort();
+    assert_eq!(got, want);
+    prepared.abort().unwrap();
+}
+
 #[test]
 fn is_subagent_transcript_matches_only_direct_subagent_jsonl() {
     assert!(is_subagent_transcript(Path::new("subagents/agent-a.jsonl")));

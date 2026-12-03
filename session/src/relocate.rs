@@ -17,6 +17,7 @@
 //! only at a path boundary, so `<id>.jsonl.bak` is not one) become
 //! their destination forms. Every other byte is copied unchanged.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -690,19 +691,22 @@ impl Prepared {
         if now.transcript != self.source.transcript {
             changed.push(self.relocation.source_transcript());
         }
-        let root = self.relocation.source_tree();
-        let before = self.source.tree.as_deref().unwrap_or_default();
-        let after = now.tree.as_deref().unwrap_or_default();
-        if now.tree.is_some() != self.source.tree.is_some() {
-            changed.push(root.clone());
-        }
-        for entry in before.iter().filter(|e| !after.contains(e)) {
-            changed.push(root.join(entry_path(entry)));
-        }
-        for entry in after.iter().filter(|e| !before.contains(e)) {
-            let path = root.join(entry_path(entry));
-            if !changed.contains(&path) {
-                changed.push(path);
+        // The unchanged tree is the common case: one linear comparison, no indexing.
+        if now.tree != self.source.tree {
+            let root = self.relocation.source_tree();
+            if now.tree.is_some() != self.source.tree.is_some() {
+                changed.push(root.clone());
+            }
+            let before = by_path(self.source.tree.as_deref().unwrap_or_default());
+            let after = by_path(now.tree.as_deref().unwrap_or_default());
+            // Removed or changed, then added: each path at most once.
+            for (rel, entry) in &before {
+                if after.get(rel) != Some(entry) {
+                    changed.push(root.join(rel));
+                }
+            }
+            for rel in after.keys().filter(|rel| !before.contains_key(*rel)) {
+                changed.push(root.join(rel));
             }
         }
         log::debug!(
@@ -746,6 +750,11 @@ impl Prepared {
             Err(eyre!("rollback left destination paths behind: {}", failures.join("; ")))
         }
     }
+}
+
+/// A tree snapshot indexed by relative path, for the re-check's diff.
+fn by_path(entries: &[TreeEntry]) -> BTreeMap<&Path, &TreeEntry> {
+    entries.iter().map(|entry| (entry_path(entry), entry)).collect()
 }
 
 fn entry_path(entry: &TreeEntry) -> &Path {
