@@ -10,6 +10,7 @@ mod bootstrap;
 mod cli;
 mod doctor;
 mod projects;
+mod relocate;
 mod resume;
 
 use std::io::IsTerminal;
@@ -313,6 +314,7 @@ fn run(cli: Cli) -> Result<()> {
                     let tz = load_date_tz()?;
                     cmd_enrich(&db, args, tz)
                 }
+                SessionsCommand::Move(args) => relocate::cmd_move(&db, args),
                 SessionsCommand::Scope(args) => cmd_scope(&db, args),
                 SessionsCommand::Doctor => cmd_doctor(&db),
                 // Unreachable: the outer arm above peels `Resume` off before this shared `Db` block.
