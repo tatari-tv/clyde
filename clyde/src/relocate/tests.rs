@@ -94,3 +94,74 @@ fn verify_step_leaves_a_row_another_writer_moved() {
         }
     );
 }
+
+/// Make a FIFO at `path`. Opening one for reading blocks until a writer shows up, which is the
+/// hazard the non-regular-file guards exist for.
+pub(crate) fn mkfifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_path` is a valid NUL-terminated path that outlives the call.
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo {}: {}", path.display(), std::io::Error::last_os_error());
+}
+
+/// Run `f` on its own thread and fail the test if it has not returned within a few seconds, so a
+/// guard that regresses into a blocking FIFO read fails fast instead of hanging the suite.
+pub(crate) fn within_deadline<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("blocked on a non-regular file: the guard did not refuse it before reading")
+}
+
+const FIFO_SID: &str = "fifo1111-0000-0000-0000-000000000000";
+
+/// A source project with a regular parent transcript, ready for a subagent fixture.
+fn fifo_fixture() -> (tempfile::TempDir, Relocation) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let source_dir = tmp.path().join("projects").join("-w-old");
+    fs::create_dir_all(source_dir.join(FIFO_SID).join("subagents")).unwrap();
+    fs::write(
+        source_dir.join(format!("{FIFO_SID}.jsonl")),
+        "{\"cwd\":\"/w/old\",\"type\":\"user\"}\n",
+    )
+    .unwrap();
+    let relocation = Relocation::new(FIFO_SID, &source_dir, "/w/old", Path::new("/w/new")).unwrap();
+    (tmp, relocation)
+}
+
+/// A FIFO named like a subagent transcript is refused by path before preflight reads it.
+///
+/// BITES: drop the regular-file check in `check_parses` and `fs::read` blocks on the FIFO, so the
+/// deadline fires.
+#[test]
+fn preflight_refuses_a_fifo_subagent_transcript_without_blocking() {
+    let (_tmp, relocation) = fifo_fixture();
+    let fifo = relocation.source_tree().join("subagents").join("agent-a.jsonl");
+    mkfifo(&fifo);
+    let err = within_deadline(move || {
+        check_transcripts_parse(&relocation)
+            .map_err(|e| format!("{e:#}"))
+            .unwrap_err()
+    });
+    assert!(err.contains("is not a regular file"), "{err}");
+    assert!(err.contains(&fifo.display().to_string()), "{err}");
+}
+
+/// The parent transcript gets the same guard.
+#[test]
+fn preflight_refuses_a_fifo_parent_transcript_without_blocking() {
+    let (_tmp, relocation) = fifo_fixture();
+    let parent = relocation.source_transcript();
+    fs::remove_file(&parent).unwrap();
+    mkfifo(&parent);
+    let err = within_deadline(move || {
+        check_transcripts_parse(&relocation)
+            .map_err(|e| format!("{e:#}"))
+            .unwrap_err()
+    });
+    assert!(err.contains("is not a regular file"), "{err}");
+    assert!(err.contains(&parent.display().to_string()), "{err}");
+}

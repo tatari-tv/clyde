@@ -205,6 +205,11 @@ fn check_transcripts_parse(relocation: &Relocation) -> Result<()> {
 }
 
 fn check_parses(path: &Path, rewrite: &Rewrite) -> Result<()> {
+    // Before the read: `fs::read` on a FIFO blocks until a writer shows up.
+    let meta = fs::symlink_metadata(path).with_context(|| format!("failed to stat {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        bail!("refusing the move: {} is not a regular file", path.display());
+    }
     let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     rewrite_transcript(&bytes, rewrite)
         .with_context(|| format!("refusing the move: {} has a malformed line", path.display()))?;
