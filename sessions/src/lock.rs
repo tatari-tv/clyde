@@ -25,15 +25,34 @@ pub struct SessionLock {
     _file: File,
 }
 
-/// `<db dir>/move-locks/<id>.lock`.
+/// The catalog file's canonical path, so every alias of one catalog (a symlinked file or dir, a
+/// relative `--db`) lands on the same lock dir: two aliases with two lock dirs would let two moves,
+/// or a move and a reindex, both hold "the" lock. A catalog not created yet canonicalizes its
+/// parent dir and keeps its file name.
+pub fn canonical_db_path(db_path: &Path) -> Result<PathBuf> {
+    if let Ok(path) = fs::canonicalize(db_path) {
+        return Ok(path);
+    }
+    let name = db_path
+        .file_name()
+        .ok_or_else(|| eyre::eyre!("catalog path has no file name: {}", db_path.display()))?;
+    let parent = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = fs::canonicalize(parent).with_context(|| format!("failed to resolve {}", parent.display()))?;
+    Ok(parent.join(name))
+}
+
+/// `<canonical db dir>/move-locks/<id>.lock`.
 pub fn lock_path(db_path: &Path, session_id: &str) -> Result<PathBuf> {
     if session_id.is_empty() || session_id == "." || session_id == ".." || session_id.contains(['/', '\0']) {
         bail!("invalid session id for a session lock: {session_id:?}");
     }
+    let db_path = canonical_db_path(db_path)?;
     let dir = db_path
         .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+        .ok_or_else(|| eyre::eyre!("catalog path has no parent dir: {}", db_path.display()))?;
     Ok(dir.join(LOCK_DIR).join(format!("{session_id}.lock")))
 }
 
@@ -70,3 +89,6 @@ pub fn lock_for_move(db_path: &Path, session_id: &str) -> Result<SessionLock> {
         None => Err(eyre::eyre!("another move or a reindex of {session_id} is running")),
     }
 }
+
+#[cfg(test)]
+mod tests;

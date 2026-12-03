@@ -341,10 +341,10 @@ impl Db {
             migrate::snapshot_before_v16(&conn, path).context("failed to snapshot the DB before the v16 migration")?;
         }
         migrate::migrate(&conn).context("failed to migrate schema")?;
-        Ok(Self {
-            conn,
-            path: path.map(Path::to_path_buf),
-        })
+        // Canonical, the same path `crate::lock` keys on, so the indexer and the move agree on the
+        // lock dir whatever alias each was handed.
+        let path = path.map(crate::lock::canonical_db_path).transpose()?;
+        Ok(Self { conn, path })
     }
 
     /// Total session rows (archived included).
