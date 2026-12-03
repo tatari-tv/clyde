@@ -143,24 +143,50 @@ struct Reference {
     old: Vec<u8>,
     new: Vec<u8>,
     /// The match must end at an explicit terminator ([`ends_a_path`]): `<old>/<id>.jsonl` must not
-    /// also rewrite `<old>/<id>.jsonl.bak` or `<old>/<id>.jsonl~`. The `<id>/` dir prefix is
-    /// unbounded, since everything under it moves.
+    /// also rewrite `<old>/<id>.jsonl.bak` or `<old>/<id>.jsonl~`. The `<id>/` dir prefix has no end
+    /// boundary, since everything under it moves. Both forms must START at a path boundary
+    /// ([`starts_a_path`]), so `/backup<old>/<id>.jsonl` is not mistaken for this session's file.
     bounded: bool,
 }
 
 impl Reference {
-    /// The leftmost match at or after `from` that honors the boundary.
+    /// The leftmost match at or after `from` that honors the boundaries.
     fn find_in(&self, haystack: &[u8], from: usize) -> Option<usize> {
         let mut at = from;
         loop {
             let candidate = find(haystack, &self.old, at)?;
             let next = haystack.get(candidate + self.old.len()).copied();
-            if !self.bounded || next.is_none_or(ends_a_path) {
+            let ends = !self.bounded || next.is_none_or(ends_a_path);
+            if ends && starts_a_path(haystack, candidate) {
                 return Some(candidate);
             }
             at = candidate + 1;
         }
     }
+}
+
+/// Whether a path may begin at `at`: the start of the input, an opening quote, whitespace, or
+/// punctuation that opens or separates a path in prose, or right after a JSON escape (`\n`, `\t`,
+/// `\r`, `\"`). An allowlist like [`ends_a_path`]: after any other byte (`/`, alphanumerics, `.`,
+/// `-`, `_`, `~`) the match sits inside a longer, different path.
+fn starts_a_path(haystack: &[u8], at: usize) -> bool {
+    let Some(prev_at) = at.checked_sub(1) else {
+        return true;
+    };
+    let Some(&prev) = haystack.get(prev_at) else {
+        return true;
+    };
+    if matches!(
+        prev,
+        b'"' | b' ' | b'\t' | b'\n' | b'\r' | b'\'' | b'`' | b'(' | b'[' | b'{' | b'<' | b',' | b';' | b':' | b'='
+    ) {
+        return true;
+    }
+    let escaped = prev_at
+        .checked_sub(1)
+        .and_then(|i| haystack.get(i))
+        .is_some_and(|&b| b == b'\\');
+    escaped && matches!(prev, b'n' | b't' | b'r')
 }
 
 /// A byte that ends a path where it sits in a transcript line: the closing quote, a JSON escape

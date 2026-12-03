@@ -225,6 +225,42 @@ fn rewrite_line_rewrites_the_transcript_only_before_an_explicit_terminator() {
     }
 }
 
+/// The start boundary: a self-reference must begin where a path can begin. The source dir nested
+/// inside a longer path (`/backup<old>/...`) is a different file and stays, in both needle forms.
+/// The plain path after a quote, an escaped newline, a paren or a space is rewritten, and so is a
+/// descendant of `<old>/<id>/`.
+///
+/// BITES: drop `starts_a_path` from `Reference::find_in` and both `/backup` lookalikes are
+/// rewritten.
+#[test]
+fn rewrite_line_rewrites_a_self_reference_only_at_a_path_start() {
+    let fx = Fixture::new();
+    let transcript = fx.source_ref(&format!("{ID}.jsonl"));
+    let tool = fx.source_ref(&format!("{ID}/tool-results/x"));
+    for nested in [
+        format!("/backup{transcript}"),
+        format!("/backup{tool}"),
+        format!("~{transcript}"),
+    ] {
+        let line = serde_json::json!({"a": nested}).to_string();
+        assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), line, "{nested}");
+    }
+    let moved_transcript = fx.dest_ref(&format!("{ID}.jsonl"));
+    let moved_tool = fx.dest_ref(&format!("{ID}/tool-results/x"));
+    for (prefix, label) in [
+        ("", "quote"),
+        ("line one\n", "escaped newline"),
+        ("see (", "paren"),
+        ("see ", "space"),
+    ] {
+        for (path, moved) in [(&transcript, &moved_transcript), (&tool, &moved_tool)] {
+            let line = serde_json::json!({"a": format!("{prefix}{path}")}).to_string();
+            let want = serde_json::json!({"a": format!("{prefix}{moved}")}).to_string();
+            assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want, "{label}: {path}");
+        }
+    }
+}
+
 /// The member scan skips every value kind, including brackets, quotes, and a `"cwd"` key text
 /// hidden inside strings and nested containers, and lands on the real top-level cwd span.
 #[test]
