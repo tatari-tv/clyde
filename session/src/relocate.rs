@@ -142,8 +142,9 @@ pub struct Rewrite {
 struct Reference {
     old: Vec<u8>,
     new: Vec<u8>,
-    /// The match must end at a path boundary: `<old>/<id>.jsonl` must not also rewrite
-    /// `<old>/<id>.jsonl.bak`. The `<id>/` dir prefix is unbounded, since everything under it moves.
+    /// The match must end at an explicit terminator ([`ends_a_path`]): `<old>/<id>.jsonl` must not
+    /// also rewrite `<old>/<id>.jsonl.bak` or `<old>/<id>.jsonl~`. The `<id>/` dir prefix is
+    /// unbounded, since everything under it moves.
     bounded: bool,
 }
 
@@ -154,7 +155,7 @@ impl Reference {
         loop {
             let candidate = find(haystack, &self.old, at)?;
             let next = haystack.get(candidate + self.old.len()).copied();
-            if !self.bounded || !next.is_some_and(is_filename_byte) {
+            if !self.bounded || next.is_none_or(ends_a_path) {
                 return Some(candidate);
             }
             at = candidate + 1;
@@ -162,9 +163,15 @@ impl Reference {
     }
 }
 
-/// A byte that continues a filename: the `.bak` in `<id>.jsonl.bak`, the `2` in `<id>.jsonl2`.
-fn is_filename_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+/// A byte that ends a path where it sits in a transcript line: the closing quote, a JSON escape
+/// (`\"`, `\n`), whitespace, or punctuation that wraps or separates a path in prose. An allowlist,
+/// not a denylist of filename bytes: anything else (`~`, `#`, `+`, `.`, alphanumerics, non-ASCII)
+/// may continue a different file's name, and leaving a self-reference unrewritten is the safe miss.
+fn ends_a_path(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'"' | b'\\' | b' ' | b'\t' | b'\n' | b'\r' | b'\'' | b'`' | b')' | b']' | b'}' | b'>' | b',' | b';' | b':'
+    )
 }
 
 impl Rewrite {

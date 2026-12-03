@@ -198,6 +198,33 @@ fn rewrite_line_leaves_a_transcript_lookalike_with_a_longer_name() {
     }
 }
 
+/// The boundary is an allowlist of terminators. `<id>.jsonl~`, `<id>.jsonl#` and `<id>.jsonl.bak`
+/// name other files and stay; the transcript path followed by a closing quote, an escaped newline
+/// (`\n` in the JSON text), or a closing paren is rewritten. Values go through `serde_json`, so
+/// the newline really reaches the rewriter as the two bytes `\` `n`.
+///
+/// BITES: a denylist of filename bytes (alphanumerics, `.`, `-`, `_`) treats `~` and `#` as
+/// boundaries and rewrites both lookalikes.
+#[test]
+fn rewrite_line_rewrites_the_transcript_only_before_an_explicit_terminator() {
+    let fx = Fixture::new();
+    let transcript = fx.source_ref(&format!("{ID}.jsonl"));
+    let moved = fx.dest_ref(&format!("{ID}.jsonl"));
+    for suffix in ["~", "#", ".bak", "+1"] {
+        let lookalike = serde_json::json!({"a": format!("{transcript}{suffix}")}).to_string();
+        assert_eq!(rewrite_str(&lookalike, &fx.relocation).unwrap(), lookalike, "{suffix}");
+    }
+    for (suffix, label) in [
+        ("", "closing quote"),
+        ("\nnext line", "escaped newline"),
+        (") done", "paren"),
+    ] {
+        let line = serde_json::json!({"a": format!("see ({transcript}{suffix}")}).to_string();
+        let want = serde_json::json!({"a": format!("see ({moved}{suffix}")}).to_string();
+        assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want, "{label}");
+    }
+}
+
 /// The member scan skips every value kind, including brackets, quotes, and a `"cwd"` key text
 /// hidden inside strings and nested containers, and lands on the real top-level cwd span.
 #[test]
