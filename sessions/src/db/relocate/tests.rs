@@ -9,6 +9,8 @@ use std::path::PathBuf;
 const UUID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 const OLD_CWD: &str = "/home/u/elsewhere/old";
 const NEW_CWD: &str = "/home/u/repos/tatari-tv/newrepo";
+/// The seeded row's `transcript_path`: `parsed`'s first `jsonl_paths` entry.
+const OLD_TRANSCRIPT: &str = "/home/u/.claude/projects/-home-u-elsewhere-old/a.jsonl";
 
 fn dt(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
@@ -29,7 +31,7 @@ fn parsed(session_id: &str) -> ParsedSession {
         activity_at: None,
         modified: dt("2026-06-21T10:00:00Z"),
         body: "body".into(),
-        jsonl_paths: vec![PathBuf::from("/home/u/.claude/projects/-home-u-elsewhere-old/a.jsonl")],
+        jsonl_paths: vec![PathBuf::from(OLD_TRANSCRIPT)],
     }
 }
 
@@ -118,7 +120,7 @@ fn relocate_replaces_location_and_repo_facts_even_over_a_better_rank() {
     seed_full(&db);
     let before = untouched(&db);
 
-    db.relocate(UUID_A, &row(path_guess_facts())).unwrap();
+    db.relocate(UUID_A, OLD_TRANSCRIPT, &row(path_guess_facts())).unwrap();
 
     let rec = db.get(UUID_A).unwrap().unwrap();
     assert_eq!(rec.cwd.as_deref(), Some(NEW_CWD));
@@ -165,7 +167,7 @@ fn relocate_with_no_resolution_writes_the_unresolved_default() {
         repo_host: None,
         repo_host_slug: None,
     };
-    db.relocate(UUID_A, &row(facts)).unwrap();
+    db.relocate(UUID_A, OLD_TRANSCRIPT, &row(facts)).unwrap();
     let attribution = db.repo_of(UUID_A).unwrap().unwrap();
     assert_eq!(attribution.repo, None);
     assert_eq!(attribution.source, None);
@@ -195,7 +197,7 @@ fn relocate_writes_a_resolved_hosts_pair() {
         repo_host: Some("github.com".to_string()),
         repo_host_slug: Some("tatari-tv/philo".to_string()),
     };
-    db.relocate(UUID_A, &row(facts)).unwrap();
+    db.relocate(UUID_A, OLD_TRANSCRIPT, &row(facts)).unwrap();
     let evidence = db.scope_evidence(UUID_A).unwrap();
     assert_eq!(evidence.repo_host.as_deref(), Some("github.com"));
     assert_eq!(evidence.repo_host_slug.as_deref(), Some("tatari-tv/philo"));
@@ -209,7 +211,47 @@ fn relocate_writes_a_resolved_hosts_pair() {
 #[test]
 fn relocate_of_an_absent_session_is_an_error() {
     let db = Db::open_memory().unwrap();
-    let err = db.relocate(UUID_A, &row(path_guess_facts())).unwrap_err();
+    let err = db
+        .relocate(UUID_A, OLD_TRANSCRIPT, &row(path_guess_facts()))
+        .unwrap_err();
     assert!(err.to_string().contains("matched 0 catalog rows"), "{err}");
     assert_eq!(db.count().unwrap(), 0);
+}
+
+/// The compare-and-swap: a row whose `transcript_path` is no longer the value the caller read (a
+/// concurrent move of the same id committed first) is not written, and the call errors so the
+/// caller rolls back.
+///
+/// BITES: drop `AND transcript_path = ?11` and the second move overwrites the first's row.
+#[test]
+fn relocate_refuses_when_another_writer_moved_the_row_first() {
+    let db = Db::open_memory().unwrap();
+    seed_full(&db);
+    let first = row(path_guess_facts());
+    db.relocate(UUID_A, OLD_TRANSCRIPT, &first).unwrap();
+    let after_first = (db.get(UUID_A).unwrap().unwrap(), db.repo_of(UUID_A).unwrap().unwrap());
+
+    let second = RelocateRow {
+        cwd: "/home/u/repos/tatari-tv/third".to_string(),
+        project_dir: "/home/u/.claude/projects/-home-u-repos-tatari-tv-third".to_string(),
+        transcript_path: format!("/home/u/.claude/projects/-home-u-repos-tatari-tv-third/{UUID_A}.jsonl"),
+        facts: DestFacts {
+            resolved: None,
+            ..path_guess_facts()
+        },
+    };
+    let err = db.relocate(UUID_A, OLD_TRANSCRIPT, &second).unwrap_err();
+    assert!(err.to_string().contains("matched 0 catalog rows"), "{err}");
+    assert!(err.to_string().contains("another writer moved it"), "{err}");
+    assert_eq!(
+        (db.get(UUID_A).unwrap().unwrap(), db.repo_of(UUID_A).unwrap().unwrap()),
+        after_first,
+        "the losing move writes nothing"
+    );
+
+    db.relocate(UUID_A, &first.transcript_path, &second).unwrap();
+    assert_eq!(
+        db.get(UUID_A).unwrap().unwrap().cwd.as_deref(),
+        Some("/home/u/repos/tatari-tv/third")
+    );
 }

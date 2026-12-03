@@ -74,8 +74,10 @@ These are two different jobs. Never route a "read this session" request through
 `clyde session move <id> --to <dir>` relocates a session to another project
 directory. It is a mutating verb, so it exists only on the CLI: the MCP server
 stays read-only and has no move tool. Run it only on an explicit request to
-move a session. Every refusal (live session, occupied destination, cross
-work/personal scope) exits 1 with nothing changed.
+move a session, and pass the session id: search terms never select a session
+for a move, and without a TTY they print the candidates and exit 1. Every
+refusal (live session, occupied destination, cross work/personal scope, a
+target whose scope is still provisional) exits 1 with nothing moved.
 
 ## Session efficiency signals
 

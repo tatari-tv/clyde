@@ -12,20 +12,16 @@
 //! source, but only when it still matches the snapshot [`prepare`] took; otherwise both copies stay.
 //!
 //! Transcript rewrite ([`rewrite_line`]): a top-level `cwd` equal to the session's primary cwd is
-//! replaced by the target, byte-spliced at the span the JSON parser reports; the session's
+//! replaced by the target, byte-spliced at the span a scan of the validated line reports; the session's
 //! self-references (`<projects>/<old-enc>/<id>/` and `<projects>/<old-enc>/<id>.jsonl`) become
 //! their destination forms. Every other byte is copied unchanged.
 
-use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use eyre::{Context, Result, bail, eyre};
-use serde::Deserialize;
-use serde::de::{Deserializer, MapAccess, Visitor};
-use serde_json::value::RawValue;
 use walkdir::WalkDir;
 
 use crate::project::encode_dir;
@@ -173,29 +169,154 @@ fn json_string_body(s: &str) -> Result<String> {
         .ok_or_else(|| eyre!("JSON string encoding lacked quotes: {quoted}"))
 }
 
-/// The top-level members of one JSON object, in source order, each value borrowed as the exact
-/// byte span the parser read. A list rather than a map so a duplicated key is seen, not collapsed.
-struct TopLevel<'a>(Vec<(String, &'a RawValue)>);
-
-impl<'de> Deserialize<'de> for TopLevel<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct Members;
-        impl<'de> Visitor<'de> for Members {
-            type Value = TopLevel<'de>;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a JSON object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
-                let mut members = Vec::new();
-                while let Some(member) = map.next_entry::<String, &'de RawValue>()? {
-                    members.push(member);
-                }
-                Ok(TopLevel(members))
+/// The top-level members of one JSON object, in source order, each value as the exact byte span
+/// it occupies in the line. A list rather than a map so a duplicated key is seen, not collapsed.
+///
+/// A hand-written scan, not serde_json's `raw_value` feature: that feature unifies across the
+/// whole binary and changes how every `serde_json::Value` parses (an object whose first key is
+/// `$serde_json::private::RawValue` becomes a raw-value envelope), which dropped transcript lines
+/// at reindex. The line is validated with a plain `Value` parse first, so the scan only ever walks
+/// well-formed JSON; it still fails rather than guesses if it meets something unexpected.
+fn top_level_members(text: &str) -> Result<Vec<(String, usize, usize)>> {
+    let value: serde_json::Value = serde_json::from_str(text).context("line containing \"cwd\" is not valid JSON")?;
+    if !value.is_object() {
+        bail!("line containing \"cwd\" is not a JSON object");
+    }
+    let mut scan = Scan {
+        bytes: text.as_bytes(),
+        at: 0,
+    };
+    let mut members = Vec::new();
+    scan.skip_ws();
+    scan.expect(b'{')?;
+    scan.skip_ws();
+    if scan.peek() == Some(b'}') {
+        return Ok(members);
+    }
+    loop {
+        scan.skip_ws();
+        let key_start = scan.at;
+        scan.skip_string()?;
+        let key: String = serde_json::from_str(
+            text.get(key_start..scan.at)
+                .ok_or_else(|| eyre!("object key is not a span of its line"))?,
+        )
+        .context("unreadable object key")?;
+        scan.skip_ws();
+        scan.expect(b':')?;
+        scan.skip_ws();
+        let value_start = scan.at;
+        scan.skip_value()?;
+        members.push((key, value_start, scan.at));
+        scan.skip_ws();
+        match scan.next_byte()? {
+            b',' => continue,
+            b'}' => return Ok(members),
+            other => {
+                return Err(eyre!(
+                    "unexpected byte {:?} at {} in a JSON object",
+                    other as char,
+                    scan.at - 1
+                ));
             }
         }
-        deserializer.deserialize_map(Members)
+    }
+}
+
+/// A cursor over the bytes of one already-validated JSON line.
+struct Scan<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Scan<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
+    fn next_byte(&mut self) -> Result<u8> {
+        let byte = self
+            .peek()
+            .ok_or_else(|| eyre!("JSON line ended early at {}", self.at))?;
+        self.at += 1;
+        Ok(byte)
+    }
+
+    fn expect(&mut self, want: u8) -> Result<()> {
+        let got = self.next_byte()?;
+        if got != want {
+            bail!(
+                "expected {:?} at {}, found {:?}",
+                want as char,
+                self.at - 1,
+                got as char
+            );
+        }
+        Ok(())
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    /// Past a string, opening quote at the cursor, closing quote consumed.
+    fn skip_string(&mut self) -> Result<()> {
+        self.expect(b'"')?;
+        loop {
+            match self.next_byte()? {
+                b'\\' => {
+                    self.next_byte()?;
+                }
+                b'"' => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Past one value of any kind, tracking nesting so brackets inside strings do not count.
+    fn skip_value(&mut self) -> Result<()> {
+        match self.peek() {
+            Some(b'"') => self.skip_string(),
+            Some(b'{' | b'[') => {
+                let mut depth = 0usize;
+                loop {
+                    match self.peek() {
+                        Some(b'"') => self.skip_string()?,
+                        Some(b'{' | b'[') => {
+                            depth += 1;
+                            self.at += 1;
+                        }
+                        Some(b'}' | b']') => {
+                            depth -= 1;
+                            self.at += 1;
+                            if depth == 0 {
+                                return Ok(());
+                            }
+                        }
+                        Some(_) => self.at += 1,
+                        None => {
+                            return Err(eyre!("JSON line ended inside a nested value"));
+                        }
+                    }
+                }
+            }
+            Some(_) => {
+                let start = self.at;
+                while !matches!(
+                    self.peek(),
+                    None | Some(b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
+                ) {
+                    self.at += 1;
+                }
+                if self.at == start {
+                    bail!("empty JSON value at {start}");
+                }
+                Ok(())
+            }
+            None => Err(eyre!("JSON line ended before a value")),
+        }
     }
 }
 
@@ -227,26 +348,18 @@ pub fn rewrite_line(line: &[u8], rewrite: &Rewrite) -> Result<Vec<u8>> {
 /// Byte ranges of every top-level `cwd` value equal to `primary_cwd`, in line order.
 fn primary_cwd_spans(line: &[u8], primary_cwd: &str) -> Result<Vec<(usize, usize)>> {
     let text = std::str::from_utf8(line).context("line containing \"cwd\" is not UTF-8")?;
-    let members: TopLevel = serde_json::from_str(text).context("line containing \"cwd\" is not a JSON object")?;
-    let base = text.as_ptr() as usize;
     let mut spans = Vec::new();
-    for (key, value) in members.0 {
+    for (key, start, end) in top_level_members(text)? {
         if key != CWD_KEY {
             continue;
         }
-        match serde_json::from_str::<String>(value.get()) {
-            Ok(cwd) if cwd == primary_cwd => {}
+        let raw = text
+            .get(start..end)
+            .ok_or_else(|| eyre!("cwd value is not a span of its line"))?;
+        match serde_json::from_str::<String>(raw) {
+            Ok(cwd) if cwd == primary_cwd => spans.push((start, end)),
             _ => continue,
         }
-        let raw = value.get();
-        let start = (raw.as_ptr() as usize)
-            .checked_sub(base)
-            .ok_or_else(|| eyre!("cwd value is not a span of its line"))?;
-        let end = start + raw.len();
-        if text.get(start..end) != Some(raw) {
-            bail!("cwd value is not a span of its line");
-        }
-        spans.push((start, end));
     }
     Ok(spans)
 }

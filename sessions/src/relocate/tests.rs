@@ -200,6 +200,57 @@ fn gate_refuses_an_unclassifiable_destination() {
     );
 }
 
+/// The audit's leak: a session under a personal-anchored dir (settled Personal) moved to an
+/// unanchored plain dir. The destination also reads Personal, but by the touch set with no evidence
+/// yet (the lazy reindex never fills it), so it is provisional: once the efficiency pass records a
+/// unanimous work touch set it would read Work, where the source anchor would have held it Personal.
+///
+/// BITES: drop the `settled` check and this reads `Allowed` (personal on both sides).
+#[test]
+fn gate_refuses_a_settled_source_into_a_provisional_destination() {
+    let fx = Fixture::new();
+    let source = fx.plain("repos/scottidler/notes");
+    let target = fx.plain("elsewhere/scratch");
+    let db = fx.index_session_at(&source);
+    let gate = fx.gate(&db, &target);
+    let ScopeGate::Refused(ScopeRefusal::Provisional { source, destination }) = &gate else {
+        panic!("expected a provisional refusal, got {gate:?}");
+    };
+    assert_eq!(
+        (source.scope, source.basis, source.settled),
+        (Scope::Personal, Basis::CwdAnchor, true)
+    );
+    assert_eq!(
+        (destination.scope, destination.basis, destination.settled),
+        (Scope::Personal, Basis::TouchSet, false)
+    );
+    let ScopeGate::Refused(refusal) = gate else {
+        unreachable!()
+    };
+    assert_eq!(
+        refusal.to_string(),
+        "refusing the move: the session is settled personal (by CwdAnchor) but the target's personal \
+         (by TouchSet) is provisional and a later pass may reclassify it"
+    );
+}
+
+/// The converse stays open: a provisional source may move to a settled destination of the same
+/// scope, and a settled source to a settled destination.
+#[test]
+fn gate_allows_a_settled_destination_of_the_same_scope() {
+    let fx = Fixture::new();
+    let source = fx.plain("elsewhere/scratch");
+    let target = fx.plain("repos/scottidler/notes");
+    let db = fx.index_session_at(&source);
+    assert!(matches!(fx.gate(&db, &target), ScopeGate::Allowed { .. }));
+
+    let fx2 = Fixture::new();
+    let source2 = fx2.plain("repos/scottidler/notes");
+    let target2 = fx2.plain("repos/scottidler/other");
+    let db2 = fx2.index_session_at(&source2);
+    assert!(matches!(fx2.gate(&db2, &target2), ScopeGate::Allowed { .. }));
+}
+
 /// A session absent from the catalog is an error, not a refusal or an allow.
 #[test]
 fn gate_errors_on_an_absent_session() {
@@ -256,6 +307,7 @@ fn relocated_row_survives_reconcile_and_reindex() {
     let prepared = session::relocate::prepare(&relocation).unwrap();
     db.relocate(
         UUID_A,
+        before.transcript_path.to_str().unwrap(),
         &RelocateRow {
             cwd: target.to_str().unwrap().to_string(),
             project_dir: relocation.dest_dir().to_str().unwrap().to_string(),

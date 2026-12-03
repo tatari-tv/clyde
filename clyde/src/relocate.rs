@@ -20,7 +20,7 @@ use session::relocate::{Finished, Prepared, Relocation, Rewrite, finish, prepare
 use sessions::{Db, DestFacts, RelocateRow, ScopeGate, SessionRecord};
 
 use crate::cli::MoveArgs;
-use crate::resume::{IdFallthrough, resolve_query_with, settle};
+use crate::resume::{AutoPick, resolve_query_with, settle};
 use crate::{display_title, lazy_reindex, record_location};
 use live::LiveGuard;
 
@@ -31,6 +31,9 @@ const PROJECT_DIR_NAME_ENV: &str = "CLAUDE_CODE_PROJECT_DIR_NAME";
 struct Plan {
     relocation: Relocation,
     old_cwd: String,
+    /// The row's `transcript_path` as read before any file was written: the commit's
+    /// compare-and-swap value, so a concurrent move of the same id that committed first wins.
+    prior_transcript: String,
     target: PathBuf,
     facts: DestFacts,
     claude_dir: PathBuf,
@@ -68,7 +71,7 @@ pub(crate) fn cmd_move(db: &Db, args: MoveArgs) -> Result<()> {
     let cfg = common::config::load().context("failed to load clyde config for the move")?;
 
     lazy_reindex(db, args.no_reindex);
-    let resolution = resolve_query_with(db, &args.query, IdFallthrough::Refuse)?;
+    let resolution = resolve_query_with(db, &args.query, AutoPick::IdOnly)?;
     let Some((id, announce)) = settle(resolution, &args.query) else {
         bail!("cancelled");
     };
@@ -151,6 +154,7 @@ fn preflight(db: &Db, cfg: &common::config::Config, rec: &SessionRecord, target:
     Ok(Preflight::Ready(Box::new(Plan {
         relocation,
         old_cwd: old_cwd.to_string(),
+        prior_transcript: rec.transcript_path.to_string_lossy().into_owned(),
         target: target.to_path_buf(),
         facts,
         claude_dir,
@@ -222,7 +226,7 @@ fn execute(db: &Db, plan: Plan) -> Result<()> {
         transcript_path: plan.relocation.dest_transcript().to_string_lossy().into_owned(),
         facts: plan.facts.clone(),
     };
-    if let Err(e) = db.relocate(&id, &row) {
+    if let Err(e) = db.relocate(&id, &plan.prior_transcript, &row) {
         return Err(rollback(prepared, e.wrap_err("catalog commit failed")));
     }
 
@@ -304,6 +308,10 @@ fn warn(message: &str) {
 fn refresh_staged(plan: &Plan) {
     let Some(staged) = &plan.staged else { return };
     if !staged.is_dir() {
+        warn(&format!(
+            "the catalog names a staged copy at {} but it is not a directory; the staged copy was not refreshed",
+            staged.display()
+        ));
         return;
     }
     if let Err(e) = copy_staged(&plan.relocation, staged) {
@@ -343,16 +351,46 @@ fn overwrite(src: &Path, dst: &Path) -> Result<()> {
     common::atomic::write_atomic(dst, &bytes)
 }
 
-/// Step 8: a reindex racing the move can write the old cwd or repo back. Re-read the row; on drift
-/// re-apply the commit once and warn.
-fn verify(db: &Db, id: &str, row: &RelocateRow, plan: &Plan) {
-    let drifted = match db.get(id) {
-        Ok(Some(now)) => {
-            let want_repo = plan.facts.resolved.as_ref().map(|r| r.repo.as_str());
-            now.cwd.as_deref() != Some(row.cwd.as_str())
-                || now.project_dir != row.project_dir
-                || now.repo.as_deref() != want_repo
+/// What step 8 found on re-reading the row.
+#[derive(Debug, PartialEq, Eq)]
+enum VerifyStep {
+    /// The row says what the commit wrote.
+    Holds,
+    /// The row still belongs to this move (its `transcript_path` is this move's source or
+    /// destination) but a racing reindex changed it: re-apply the commit against `expected`.
+    Reapply { expected: String },
+    /// The row's `transcript_path` is neither this move's source nor its destination: another
+    /// writer moved it, and its answer stands.
+    Superseded { transcript: PathBuf },
+}
+
+/// Step 8's decision, pure. Ownership first: only a row that still names this move's source or
+/// destination transcript is this move's to re-apply.
+fn verify_step(now: &SessionRecord, row: &RelocateRow, source_transcript: &str, want_repo: Option<&str>) -> VerifyStep {
+    let transcript = now.transcript_path.to_string_lossy();
+    if transcript != row.transcript_path && transcript != source_transcript {
+        return VerifyStep::Superseded {
+            transcript: now.transcript_path.clone(),
+        };
+    }
+    let drifted = transcript != row.transcript_path
+        || now.cwd.as_deref() != Some(row.cwd.as_str())
+        || now.project_dir != row.project_dir
+        || now.repo.as_deref() != want_repo;
+    if drifted {
+        VerifyStep::Reapply {
+            expected: transcript.into_owned(),
         }
+    } else {
+        VerifyStep::Holds
+    }
+}
+
+/// Step 8: a reindex racing the move can write the old cwd or repo back. Re-read the row; on drift
+/// re-apply the commit once and warn. A row another move has since taken is left alone.
+fn verify(db: &Db, id: &str, row: &RelocateRow, plan: &Plan) {
+    let now = match db.get(id) {
+        Ok(Some(now)) => now,
         Ok(None) => {
             warn(&format!(
                 "session {id} is no longer in the catalog; could not verify the move"
@@ -364,13 +402,22 @@ fn verify(db: &Db, id: &str, row: &RelocateRow, plan: &Plan) {
             return;
         }
     };
-    if !drifted {
-        return;
-    }
-    match db.relocate(id, row) {
-        Ok(()) => warn("a concurrent reindex overwrote the moved row; re-applied it once"),
-        Err(e) => warn(&format!(
-            "a concurrent reindex overwrote the moved row and re-applying it failed: {e:#}"
+    let want_repo = plan.facts.resolved.as_ref().map(|r| r.repo.as_str());
+    match verify_step(&now, row, &plan.prior_transcript, want_repo) {
+        VerifyStep::Holds => {}
+        VerifyStep::Superseded { transcript } => warn(&format!(
+            "another writer moved session {id} after this move committed; the catalog now points at {} and \
+             was left as is",
+            transcript.display()
         )),
+        VerifyStep::Reapply { expected } => match db.relocate(id, &expected, row) {
+            Ok(()) => warn("a concurrent reindex overwrote the moved row; re-applied it once"),
+            Err(e) => warn(&format!(
+                "a concurrent reindex overwrote the moved row and re-applying it failed: {e:#}"
+            )),
+        },
     }
 }
+
+#[cfg(test)]
+mod tests;

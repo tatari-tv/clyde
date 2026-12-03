@@ -75,14 +75,16 @@ fn resolution_from_id(matches: &[String], arg: &str) -> Option<Resolution> {
     }
 }
 
-/// Map a search response to a [`Resolution`]. Auto-resume only a single AND hit from an untruncated
-/// list: a lone OR-fallback hit matched only some words, and a truncated list may hide others.
-fn resolution_from_search(results: SearchResults, query: &str) -> Resolution {
+/// Map a search response to a [`Resolution`]. Under [`AutoPick::IdOrText`], auto-select only a
+/// single AND hit from an untruncated list: a lone OR-fallback hit matched only some words, and a
+/// truncated list may hide others. Under [`AutoPick::IdOnly`] a text hit is never auto-selected.
+fn resolution_from_search(results: SearchResults, query: &str, auto_pick: AutoPick) -> Resolution {
     let n = results.results.len();
     if n == 0 {
         return Resolution::NoMatch;
     }
-    if !results.truncated
+    if auto_pick == AutoPick::IdOrText
+        && !results.truncated
         && results.fallback.is_none()
         && let [hit] = results.results.as_slice()
     {
@@ -95,31 +97,35 @@ fn resolution_from_search(results: SearchResults, query: &str) -> Resolution {
         format!("showing the first {n} matches (truncated); refine the query")
     } else if results.fallback == Some(Fallback::Or) {
         "no session matched all terms; showing any-term matches".to_string()
+    } else if n == 1 {
+        format!("1 session matches {query:?}")
     } else {
         format!("{n} sessions match {query:?}")
     };
     Resolution::Pick { results, header }
 }
 
-/// What an id-shaped arg that does not resolve to exactly one session does next.
+/// What a query may select without the operator choosing it in the picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IdFallthrough {
-    /// Search the text instead (`resume`: a hex word may be an ordinary word).
-    Search,
-    /// Never search: no match is [`Resolution::NoMatch`] and 2+ matches are an error. For a
-    /// destructive verb (`move`), which must not auto-pick a session by body text.
-    Refuse,
+pub(crate) enum AutoPick {
+    /// `resume`: an id-shaped arg that is not exactly one id falls through to search (a hex word may
+    /// be an ordinary word), and a single untruncated AND hit is selected.
+    IdOrText,
+    /// `move`, a destructive verb, which never auto-picks a session by body text: an id-shaped arg
+    /// never searches (no match is [`Resolution::NoMatch`], 2+ matches an error), and any text
+    /// search, even one hit, goes to the picker (or prints and exits 1 without a TTY).
+    IdOnly,
 }
 
 /// No query lists the most recent sessions. Otherwise the id path first (one exact `resolve_id`
 /// hit), else the same search `session search` runs: archived excluded, default limit, relevance order.
 pub(crate) fn resolve_query(db: &Db, query: &[String]) -> Result<Resolution> {
-    resolve_query_with(db, query, IdFallthrough::Search)
+    resolve_query_with(db, query, AutoPick::IdOrText)
 }
 
-/// [`resolve_query`] with the id-shaped-arg fallthrough chosen by the caller.
-pub(crate) fn resolve_query_with(db: &Db, query: &[String], fallthrough: IdFallthrough) -> Result<Resolution> {
-    log::debug!("resolve_query: query={query:?} fallthrough={fallthrough:?}");
+/// [`resolve_query`] with what may be auto-selected chosen by the caller.
+pub(crate) fn resolve_query_with(db: &Db, query: &[String], auto_pick: AutoPick) -> Result<Resolution> {
+    log::debug!("resolve_query: query={query:?} auto_pick={auto_pick:?}");
     if query.is_empty() {
         let records = db.list(&Filters {
             limit: Some(RECENT_LIMIT),
@@ -134,7 +140,7 @@ pub(crate) fn resolve_query_with(db: &Db, query: &[String], fallthrough: IdFallt
             log::debug!("resolve_query: {arg:?} resolved as an id");
             return Ok(resolution);
         }
-        if fallthrough == IdFallthrough::Refuse {
+        if auto_pick == AutoPick::IdOnly {
             return match matches.len() {
                 0 => Ok(Resolution::NoMatch),
                 n => Err(eyre::eyre!(
@@ -155,7 +161,7 @@ pub(crate) fn resolve_query_with(db: &Db, query: &[String], fallthrough: IdFallt
         results.fallback,
         results.truncated
     );
-    Ok(resolution_from_search(results, &joined))
+    Ok(resolution_from_search(results, &joined, auto_pick))
 }
 
 /// Turn a [`Resolution`] into one session id, or `None` when the picker was cancelled. Zero matches,

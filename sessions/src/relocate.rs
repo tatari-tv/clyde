@@ -39,6 +39,10 @@ pub enum ScopeRefusal {
     /// The destination's probe did not answer, so its scope cannot be established
     /// ([`DestFacts::classifiable`]).
     Unclassifiable { probe: ProbeOutcome },
+    /// Same scope today, but the source's answer is settled and the destination's is provisional:
+    /// a later pass (the efficiency pass filling the touch set, a remote appearing) may move the
+    /// destination to the other scope, while the source's answer would have held.
+    Provisional { source: Decision, destination: Decision },
 }
 
 impl fmt::Display for ScopeRefusal {
@@ -47,6 +51,15 @@ impl fmt::Display for ScopeRefusal {
             Self::CrossScope { source, destination } => write!(
                 f,
                 "refusing a cross-scope move: the session is {} (by {:?}) and the target is {} (by {:?})",
+                source.scope.as_str(),
+                source.basis,
+                destination.scope.as_str(),
+                destination.basis
+            ),
+            Self::Provisional { source, destination } => write!(
+                f,
+                "refusing the move: the session is settled {} (by {:?}) but the target's {} (by {:?}) is \
+                 provisional and a later pass may reclassify it",
                 source.scope.as_str(),
                 source.basis,
                 destination.scope.as_str(),
@@ -69,7 +82,10 @@ impl fmt::Display for ScopeRefusal {
 /// - **Destination:** the same row's content evidence (touch set, `files_edited`) with the
 ///   destination's cwd, repo and routing facts, and NO override. Classified fresh, so an override can
 ///   never carry a session into the other scope.
-/// - Refused when the scopes differ, or when the destination cannot be classified.
+/// - Refused when the scopes differ, when the destination cannot be classified, or when the source's
+///   decision is settled and the destination's is not. A provisional destination answer can change
+///   on a later pass (the touch set is filled by the efficiency pass, never by the lazy reindex), so
+///   a settled-personal session moved under a provisional-personal answer could later read Work.
 ///
 /// The destination evidence is exactly the row `Db::relocate` will leave behind minus the override,
 /// so the gate decides on the stored state, not an approximation of it.
@@ -136,14 +152,19 @@ pub fn scope_gate<R: HostResolver>(
     );
 
     debug!(
-        "relocate::scope_gate: session_id={session_id} source={}/{:?} destination={}/{:?}",
+        "relocate::scope_gate: session_id={session_id} source={}/{:?}/settled={} destination={}/{:?}/settled={}",
         source.scope.as_str(),
         source.basis,
+        source.settled,
         destination.scope.as_str(),
-        destination.basis
+        destination.basis,
+        destination.settled
     );
     if source.scope != destination.scope {
         return Ok(ScopeGate::Refused(ScopeRefusal::CrossScope { source, destination }));
+    }
+    if source.settled && !destination.settled {
+        return Ok(ScopeGate::Refused(ScopeRefusal::Provisional { source, destination }));
     }
     Ok(ScopeGate::Allowed { source, destination })
 }

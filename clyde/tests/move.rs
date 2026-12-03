@@ -327,6 +327,35 @@ fn unmatched_id_shaped_arg_does_not_fall_through_to_text_search() {
     assert_eq!(fx.row(SID_ALPHA), before);
 }
 
+/// A destructive verb never auto-picks by body text: one AND hit, which `resume` would select, is
+/// printed as a candidate and exits 1 without a TTY (stdin is not a terminal under `output()`).
+///
+/// BITES: let `move` resolve with `AutoPick::IdOrText` and this moves the session, exit 0.
+#[test]
+fn single_text_hit_without_a_tty_prints_the_candidate_and_exits_1() {
+    let fx = Fixture::new();
+    let src = fx.dir("work/alpha");
+    let dst = fx.dir("work/target");
+    fx.seed(SID_ALPHA, &src, "migrate the kubernetes ingress");
+    fx.reindex();
+    let before = fx.snapshot(SID_ALPHA, &fx.project_dir(&src));
+
+    let out = fx.mv(&["kubernetes", "ingress"], &dst);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        stdout(&out).contains(&SID_ALPHA[..8]),
+        "the candidate must be printed: {out:?}"
+    );
+    assert!(stderr(&out).contains("1 session matches; pass an id"), "{out:?}");
+    assert_eq!(fx.row(SID_ALPHA), before.0, "catalog row must be unchanged");
+    assert_eq!(
+        tree(&fx.project_dir(&src)),
+        before.1,
+        "source tree must be byte-identical"
+    );
+    assert!(!fx.project_dir(&dst).exists(), "nothing may be written at the target");
+}
+
 #[test]
 fn occupied_destination_refuses_and_changes_nothing() {
     let fx = Fixture::new();
@@ -512,6 +541,35 @@ fn staged_copy_is_refreshed_with_the_moved_transcript() {
         "staged copy not refreshed: {refreshed}"
     );
     assert!(!refreshed.contains(&format!("\"cwd\":\"{}\"", src.display())));
+}
+
+/// Step 7 warns, naming the path, when the catalog names a staged copy that is gone: a refresh
+/// that silently skipped would leave the operator believing the staged copy follows the move.
+///
+/// BITES: return early on a missing staged dir without the warning and the stderr check fails.
+#[test]
+fn missing_staged_copy_warns_naming_the_path() {
+    let fx = Fixture::new();
+    let src = fx.dir("work/alpha");
+    let dst = fx.dir("work/target");
+    fx.seed(SID_ALPHA, &src, "migrate the kubernetes ingress");
+    let old = SystemTime::now() - Duration::from_secs(90 * 86_400);
+    fs::File::options()
+        .write(true)
+        .open(fx.project_dir(&src).join(format!("{SID_ALPHA}.jsonl")))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    fx.reindex();
+    let staged_dir = fx.root().join("xdg-data/clyde/staged").join(SID_ALPHA);
+    assert!(staged_dir.is_dir(), "the dormant session should be staged by reindex");
+    fs::remove_dir_all(&staged_dir).unwrap();
+
+    let out = fx.mv(&[SID_ALPHA], &dst);
+    assert_eq!(out.status.code(), Some(0), "the move itself succeeds: {out:?}");
+    let err = stderr(&out);
+    assert!(err.contains("staged copy"), "{err}");
+    assert!(err.contains(&staged_dir.display().to_string()), "{err}");
 }
 
 #[test]

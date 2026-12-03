@@ -214,7 +214,7 @@ Applied to the parent `<id>.jsonl` and every `<id>/subagents/*.jsonl`:
   - Observed on main: (2026-12-02) `test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 102 filtered out` (test built in Phase 1). Baseline for the rule, from a one-off script over `~/.claude/projects`: `corpus: match=1160 mismatch=0`
 - [ ] After a move in the Phase 4 fixture, the source project dir holds no `<id>.jsonl` and no `<id>/`, and the target holds both
   - Observed on main: (2026-12-02) cannot run yet; `clyde/tests/move.rs` is built in Phase 4
-- [ ] A refused move (live, occupied, cross-scope) exits 1 and leaves the source tree and catalog row unchanged
+- [ ] A refused move (live, occupied, cross-scope) exits 1, and the move itself changes neither the source tree nor the catalog row, verified with `--no-reindex`. The verb runs the lazy reindex before preflight, the same as resume (API Design), and that reindex may refresh the row from disk independent of the move, so only `--no-reindex` isolates what the move wrote
   - Observed on main: (2026-12-02) cannot run yet; the preflight is built in Phases 3-4
 - [ ] `otto ci` exits 0
   - Observed on main: (2026-12-02, `a5d7544`) `exit=0`, `[ci] ✅ All CI checks passed!`

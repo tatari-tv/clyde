@@ -47,7 +47,13 @@ impl Db {
     /// This is the move's single point of no return. An absent row is an error, not a no-op: the
     /// caller resolved the id before preparing any files, so a row gone by now must stop the move
     /// while it can still roll back.
-    pub fn relocate(&self, session_id: &str, row: &RelocateRow) -> Result<()> {
+    ///
+    /// **A compare-and-swap on `transcript_path`.** The row is written only while its
+    /// `transcript_path` still equals `expected_transcript`, the value the caller read before it
+    /// prepared any files. A concurrent move of the same id that committed first has changed it, so
+    /// this one matches 0 rows, writes nothing, and errors, which rolls its files back instead of
+    /// overwriting the winner's row.
+    pub fn relocate(&self, session_id: &str, expected_transcript: &str, row: &RelocateRow) -> Result<()> {
         let facts = &row.facts;
         let (repo, repo_source, repo_rank) = match &facts.resolved {
             Some(resolved) => (
@@ -58,15 +64,15 @@ impl Db {
             None => (None, None, UNRESOLVED_RANK),
         };
         debug!(
-            "Db::relocate: session_id={session_id} cwd={} project_dir={} repo={repo:?} rank={repo_rank} \
-             probe={:?} host={:?} slug={:?}",
+            "Db::relocate: session_id={session_id} expected_transcript={expected_transcript} cwd={} \
+             project_dir={} repo={repo:?} rank={repo_rank} probe={:?} host={:?} slug={:?}",
             row.cwd, row.project_dir, facts.repo_probe, facts.repo_host, facts.repo_host_slug
         );
         let tx = self.conn.unchecked_transaction()?;
         let n = tx.execute(
             "UPDATE sessions SET cwd = ?2, project_dir = ?3, transcript_path = ?4, archived = 0, \
              repo = ?5, repo_source = ?6, repo_rank = ?7, repo_probe = ?8, repo_host = ?9, \
-             repo_host_slug = ?10 WHERE session_id = ?1",
+             repo_host_slug = ?10 WHERE session_id = ?1 AND transcript_path = ?11",
             params![
                 session_id,
                 row.cwd,
@@ -78,10 +84,14 @@ impl Db {
                 facts.repo_probe,
                 facts.repo_host,
                 facts.repo_host_slug,
+                expected_transcript,
             ],
         )?;
         if n != 1 {
-            bail!("relocate: session {session_id} matched {n} catalog rows, expected exactly 1; nothing written");
+            bail!(
+                "relocate: session {session_id} with transcript_path {expected_transcript} matched {n} catalog \
+                 rows, expected exactly 1 (absent, or another writer moved it); nothing written"
+            );
         }
         tx.commit()?;
         debug!("Db::relocate: session_id={session_id} committed");

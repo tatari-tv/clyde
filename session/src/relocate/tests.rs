@@ -167,6 +167,32 @@ fn rewrite_line_replaces_self_references_but_not_lookalikes() {
     assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want);
 }
 
+/// The member scan skips every value kind, including brackets, quotes, and a `"cwd"` key text
+/// hidden inside strings and nested containers, and lands on the real top-level cwd span.
+#[test]
+fn rewrite_line_scans_past_every_value_kind_to_the_top_level_cwd() {
+    let fx = Fixture::new();
+    let prefix = r#"{ "a" : [1, {"cwd":"}]\"{["}, "x\"y"], "b":{"c":[[]],"d":"\\"}, "t":true, "f":false, "z":null, "e":-1.5e+3,"k\"cwd":"v","#;
+    let line = format!(r#"{prefix} "cwd" : "{PRIMARY}" }}"#);
+    let want = format!(r#"{prefix} "cwd" : "{TARGET}" }}"#);
+    assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want);
+    assert_eq!(rewrite_str(r#"{}"#, &fx.relocation).unwrap(), "{}");
+    let empty_with_cwd_text = r#"{"note":"cwd"}"#;
+    assert_eq!(
+        rewrite_str(empty_with_cwd_text, &fx.relocation).unwrap(),
+        empty_with_cwd_text
+    );
+}
+
+/// A line whose first key is serde_json's private raw-value marker is an ordinary object here.
+#[test]
+fn rewrite_line_treats_the_raw_value_marker_key_as_an_ordinary_key() {
+    let fx = Fixture::new();
+    let line = format!(r#"{{"$serde_json::private::RawValue":"x","cwd":"{PRIMARY}"}}"#);
+    let want = format!(r#"{{"$serde_json::private::RawValue":"x","cwd":"{TARGET}"}}"#);
+    assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want);
+}
+
 #[test]
 fn rewrite_transcript_keeps_terminators_and_numbers_the_bad_line() {
     let fx = Fixture::new();
