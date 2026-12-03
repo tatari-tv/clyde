@@ -116,19 +116,19 @@ pub(crate) fn within_deadline<T: Send + 'static>(f: impl FnOnce() -> T + Send + 
         .expect("blocked on a non-regular file: the guard did not refuse it before reading")
 }
 
-const FIFO_SID: &str = "fifo1111-0000-0000-0000-000000000000";
+const FIXTURE_SID: &str = "f1x71111-0000-0000-0000-000000000000";
 
 /// A source project with a regular parent transcript, ready for a subagent fixture.
-fn fifo_fixture() -> (tempfile::TempDir, Relocation) {
+fn session_fixture() -> (tempfile::TempDir, Relocation) {
     let tmp = tempfile::TempDir::new().unwrap();
     let source_dir = tmp.path().join("projects").join("-w-old");
-    fs::create_dir_all(source_dir.join(FIFO_SID).join("subagents")).unwrap();
+    fs::create_dir_all(source_dir.join(FIXTURE_SID).join("subagents")).unwrap();
     fs::write(
-        source_dir.join(format!("{FIFO_SID}.jsonl")),
+        source_dir.join(format!("{FIXTURE_SID}.jsonl")),
         "{\"cwd\":\"/w/old\",\"type\":\"user\"}\n",
     )
     .unwrap();
-    let relocation = Relocation::new(FIFO_SID, &source_dir, "/w/old", Path::new("/w/new")).unwrap();
+    let relocation = Relocation::new(FIXTURE_SID, &source_dir, "/w/old", Path::new("/w/new")).unwrap();
     (tmp, relocation)
 }
 
@@ -138,7 +138,7 @@ fn fifo_fixture() -> (tempfile::TempDir, Relocation) {
 /// deadline fires.
 #[test]
 fn preflight_refuses_a_fifo_subagent_transcript_without_blocking() {
-    let (_tmp, relocation) = fifo_fixture();
+    let (_tmp, relocation) = session_fixture();
     let fifo = relocation.source_tree().join("subagents").join("agent-a.jsonl");
     mkfifo(&fifo);
     let err = within_deadline(move || {
@@ -153,7 +153,7 @@ fn preflight_refuses_a_fifo_subagent_transcript_without_blocking() {
 /// The parent transcript gets the same guard.
 #[test]
 fn preflight_refuses_a_fifo_parent_transcript_without_blocking() {
-    let (_tmp, relocation) = fifo_fixture();
+    let (_tmp, relocation) = session_fixture();
     let parent = relocation.source_transcript();
     fs::remove_file(&parent).unwrap();
     mkfifo(&parent);
@@ -164,4 +164,46 @@ fn preflight_refuses_a_fifo_parent_transcript_without_blocking() {
     });
     assert!(err.contains("is not a regular file"), "{err}");
     assert!(err.contains(&parent.display().to_string()), "{err}");
+}
+
+/// A moved session whose destination `<id>/subagents/` cannot be listed: the staged refresh must
+/// report it, not return success with the staged subagents stale.
+///
+/// BITES: map every `read_dir` error back to "absent" and `copy_staged` returns `Ok`.
+#[test]
+fn copy_staged_reports_an_unlistable_subagents_dir() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root ignores directory permissions");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, relocation) = session_fixture();
+    fs::create_dir_all(relocation.dest_dir()).unwrap();
+    fs::write(relocation.dest_transcript(), "{}\n").unwrap();
+    let subagents = relocation.dest_tree().join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    fs::set_permissions(&subagents, fs::Permissions::from_mode(0o000)).unwrap();
+    let staged = tmp.path().join("staged");
+    fs::create_dir_all(&staged).unwrap();
+
+    let result = copy_staged(&relocation, &staged);
+    fs::set_permissions(&subagents, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let err = format!("{:#}", result.unwrap_err());
+    assert!(err.contains(&subagents.display().to_string()), "{err}");
+    assert!(err.contains("not refreshed"), "{err}");
+}
+
+/// No `<id>/subagents/` at the destination is the common case: the parent alone is refreshed.
+#[test]
+fn copy_staged_treats_a_missing_subagents_dir_as_absent() {
+    let (tmp, relocation) = session_fixture();
+    fs::create_dir_all(relocation.dest_dir()).unwrap();
+    fs::write(relocation.dest_transcript(), "{}\n").unwrap();
+    let staged = tmp.path().join("staged");
+    fs::create_dir_all(&staged).unwrap();
+
+    copy_staged(&relocation, &staged).unwrap();
+    assert_eq!(fs::read(staged.join(format!("{FIXTURE_SID}.jsonl"))).unwrap(), b"{}\n");
 }

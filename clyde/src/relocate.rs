@@ -331,8 +331,17 @@ fn copy_staged(relocation: &Relocation, staged: &Path) -> Result<()> {
     let id = relocation.session_id();
     overwrite(&relocation.dest_transcript(), &staged.join(format!("{id}.jsonl")))?;
     let subagents = relocation.dest_tree().join("subagents");
-    let Ok(entries) = fs::read_dir(&subagents) else {
-        return Ok(());
+    let entries = match fs::read_dir(&subagents) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "failed to list {}; the staged subagents were not refreshed",
+                    subagents.display()
+                )
+            });
+        }
     };
     for entry in entries {
         let src = entry
