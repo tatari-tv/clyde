@@ -615,7 +615,10 @@ fn concurrent_move_of_the_same_session_refuses_and_changes_nothing() {
         "{out:?}"
     );
     assert_refused_unchanged(&fx, &out, SID_ALPHA, &fx.project_dir(&src), &before);
-    assert!(tree(&fx.project_dir(&dst)).is_empty(), "nothing may land at the destination");
+    assert!(
+        tree(&fx.project_dir(&dst)).is_empty(),
+        "nothing may land at the destination"
+    );
 
     drop(held);
     let ok = fx.mv(&[SID_ALPHA], &dst);

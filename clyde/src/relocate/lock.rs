@@ -26,7 +26,10 @@ pub(crate) fn lock_path(db_path: &Path, session_id: &str) -> Result<PathBuf> {
     if session_id.is_empty() || session_id == "." || session_id == ".." || session_id.contains(['/', '\0']) {
         bail!("invalid session id for a move lock: {session_id:?}");
     }
-    let dir = db_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     Ok(dir.join(LOCK_DIR).join(format!("{session_id}.lock")))
 }
 

@@ -271,10 +271,7 @@ fn recheck_reruns_the_scope_gate_on_changed_evidence() {
     let tmp = tempfile::TempDir::new().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let roots = vec![base.join("repos")];
-    let policy = session::ScopePolicy::new(
-        &roots,
-        &[common::repo::ptn::ReposlugPtn::parse("tatari-tv/*").unwrap()],
-    );
+    let policy = session::ScopePolicy::new(&roots, &[common::repo::ptn::ReposlugPtn::parse("tatari-tv/*").unwrap()]);
     let source_cwd = base.join("repos/scottidler/notes");
     let target = base.join("elsewhere/scratch");
     fs::create_dir_all(&source_cwd).unwrap();
