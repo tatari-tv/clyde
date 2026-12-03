@@ -95,14 +95,14 @@ pub fn reindex(db: &Db, projects_dir: &Path, roots: &[PathBuf]) -> Result<Reinde
             lockable.insert(session_id.clone(), group.clone());
         }
         for parsed in parse::parse_groups(lockable) {
-            match db.upsert_session(&parsed, &host)? {
-                Upsert::Inserted | Upsert::Updated => stats.upserted += 1,
-                Upsert::SkippedUnchanged => stats.skipped_unchanged += 1,
-                Upsert::Backfilled => pending_parse_derived.push(crate::db::ParseDerivedWrite {
+            let upsert = db.upsert_session(&parsed, &host)?;
+            tally(&mut stats, &upsert);
+            if upsert == Upsert::Backfilled {
+                pending_parse_derived.push(crate::db::ParseDerivedWrite {
                     session_id: parsed.session_id.clone(),
                     activity_at: parsed.activity_at,
                     title: parsed.title(),
-                }),
+                });
             }
             parsed_cwds.push((parsed.session_id, parsed.cwd));
         }
@@ -147,6 +147,16 @@ pub fn reindex(db: &Db, projects_dir: &Path, roots: &[PathBuf]) -> Result<Reinde
 /// already current (same mtime, current `PARSE_VERSION`: [`crate::db::SkipKey::is_unchanged`]). The
 /// unchanged ones come back as `(session_id, stored cwd)`, which is all the repo chain needs, so
 /// their transcripts are never read.
+/// Count one upsert outcome. `SkippedUnchanged` here means another indexer wrote the row between
+/// this pass's catalog read and its upsert. `Backfilled` is counted when its batch is written.
+fn tally(stats: &mut ReindexStats, upsert: &Upsert) {
+    match upsert {
+        Upsert::Inserted | Upsert::Updated => stats.upserted += 1,
+        Upsert::SkippedUnchanged => stats.skipped_unchanged += 1,
+        Upsert::Backfilled => {}
+    }
+}
+
 fn partition_unchanged<'a>(
     groups: SessionGroups<'a>,
     indexed: &HashMap<String, IndexedRow>,

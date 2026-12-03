@@ -52,3 +52,42 @@ fn db_path_is_canonical() {
     let db = crate::Db::open_at(&alias_dir.join("sessions.db")).unwrap();
     assert_eq!(db.path().unwrap(), fs::canonicalize(real.join("sessions.db")).unwrap());
 }
+
+/// A catalog that does not exist yet resolves through its own parent dir, and a bare file name
+/// through the working dir.
+///
+/// BITES: invert the empty-parent filter in `canonical_db_path` and the absolute path resolves
+/// under the working dir, while the bare name fails to resolve at all.
+#[test]
+fn a_catalog_not_created_yet_resolves_through_its_parent() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let real = fs::canonicalize(tmp.path()).unwrap();
+    assert_eq!(
+        canonical_db_path(&tmp.path().join("new.db")).unwrap(),
+        real.join("new.db")
+    );
+    let bare = "clyde-lock-test-never-created.db";
+    assert_eq!(
+        canonical_db_path(Path::new(bare)).unwrap(),
+        fs::canonicalize(".").unwrap().join(bare)
+    );
+}
+
+/// A session id that could leave the lock dir, or name no file, is refused; a UUID is not.
+///
+/// BITES: weaken any one arm of the id check in `lock_path` and its id yields a path.
+#[test]
+fn lock_path_refuses_an_id_that_is_not_a_plain_file_name() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = tmp.path().join("sessions.db");
+    for id in ["", ".", "..", "a/b", "a\0b"] {
+        assert!(lock_path(&db, id).is_err(), "must refuse {id:?}");
+    }
+    assert_eq!(
+        lock_path(&db, SID).unwrap(),
+        fs::canonicalize(tmp.path())
+            .unwrap()
+            .join("move-locks")
+            .join(format!("{SID}.lock"))
+    );
+}

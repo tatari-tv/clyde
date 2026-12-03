@@ -43,19 +43,21 @@ fn hash_units(units: &[u16]) -> i32 {
     })
 }
 
+/// `u32::MAX` is `1z141z3` in base 36.
+const BASE36_WIDTH: u32 = 7;
+
 /// `Math.abs(i32).toString(36)`: `unsigned_abs` keeps `i32::MIN` at 2147483648 like JS.
-fn base36(mut n: u32) -> String {
-    if n == 0 {
-        return "0".to_string();
-    }
-    let mut digits = Vec::new();
-    while n > 0 {
-        let digit = (n % 36) as u8;
-        digits.push(if digit < 10 { b'0' + digit } else { b'a' + digit - 10 });
-        n /= 36;
-    }
-    digits.reverse();
-    digits.into_iter().map(char::from).collect()
+///
+/// Every place is computed from `n` directly, so the work is seven steps whatever the arithmetic
+/// yields. A loop that divides `n` down to zero and pushes a digit each pass never ends, and
+/// allocates on every pass, if the division stops shrinking `n`.
+fn base36(n: u32) -> String {
+    let padded: String = (0..BASE36_WIDTH)
+        .rev()
+        .filter_map(|place| char::from_digit(n / 36u32.pow(place) % 36, 36))
+        .collect();
+    let digits = padded.trim_start_matches('0');
+    if digits.is_empty() { "0".to_string() } else { digits.to_string() }
 }
 
 #[cfg(test)]
@@ -147,9 +149,14 @@ mod tests {
     #[test]
     fn base36_edges() {
         assert_eq!(base36(0), "0");
+        assert_eq!(base36(9), "9");
+        assert_eq!(base36(10), "a");
         assert_eq!(base36(35), "z");
         assert_eq!(base36(36), "10");
+        assert_eq!(base36(1295), "zz");
+        assert_eq!(base36(1296), "100");
         assert_eq!(base36(i32::MIN.unsigned_abs()), "zik0zk");
+        assert_eq!(base36(u32::MAX), "1z141z3");
     }
 
     /// Needs a local Claude Code corpus: every project dir's name must equal `encode_dir` of the

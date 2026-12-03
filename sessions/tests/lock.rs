@@ -69,6 +69,7 @@ fn reindex_skips_a_session_whose_move_lock_is_held() {
 
     let stats = sessions::reindex(&db, &projects, &roots).unwrap();
     assert_eq!(stats.skipped_locked, 1, "{stats:?}");
+    assert_eq!(stats.scanned, 2, "a locked session is still scanned: {stats:?}");
     assert_eq!(stats.upserted, 1, "the unlocked session still indexes: {stats:?}");
     assert_eq!(
         db.get(UUID_A).unwrap().unwrap(),

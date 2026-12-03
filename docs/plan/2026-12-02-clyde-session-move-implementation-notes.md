@@ -205,3 +205,33 @@ Source: CodeRabbit's review threads on the session move PR, each claim checked a
 - `copy_staged` subagent filter: `copy_staged_copies_subagent_transcripts_and_meta` checks `.jsonl` and `.meta.json` are both copied and other files are not.
 - `verify_step` drift: `verify_step_reapplies_when_only_the_transcript_reverted` checks a transcript-only revert is re-applied.
 - Review-comment references in these notes are links to the PR comments, not GitHub's internal thread IDs.
+
+### Follow-up: mutants that never ended (CI `mutants` shards 0 and 1)
+
+- **What broke:** `mutants / shard (0)` and `(1)` died with "The runner has received a shutdown signal", and `report` failed with 162 of 322 mutants lacking an outcome. Shard 1 logged three 300s `TIMEOUT`s in `session/src/relocate.rs` before it died.
+- **Cause, measured:** four loops stepped a counter by hand, so one arithmetic mutant stopped the counter and the loop never ended. Two of them pushed to a `Vec` on every pass.
+  - `Scan::skip_value` scalar loop, `self.at += 1` -> `-= 1`: the cursor walked back to the previous comma, `top_level_members` read the same member again and pushed it, forever. Run alone inside `MemoryMax=6G`, the kernel killed the `session` test binary at 6.2G within seconds (`Memory cgroup out of memory: Killed process ... (session-9045cad)`).
+  - `project.rs:base36`, `n /= 36` -> `n %= 36` and `n > 0` -> `n >= 0`: `n` never reached zero and the loop pushed a digit per pass. Killed at 8.7G in the next capped run.
+  - `Scan::skip_value` nested loop, `Reference::find_in`, `find`, `replace_references`: same shape, spinning without allocating, hence the `TIMEOUT`s.
+- **Fix:** no loop in these paths steps an index any more.
+  - `Scan` is a forward-only cursor: it holds the unread tail of the line and moves only by dropping bytes from the front. `skip_ws` and the scalar branch measure with `take_while().count()`; strings, objects and arrays share one pass, `skip_delimited`. `top_level_members` loops only on `next_byte`, which always consumes a byte, so it ends with the line.
+  - `replace_references` is one pass over the positions of the segment, asking `Reference::matches_at` at each. `find` and `find_in` are gone; `contains` uses `windows`.
+  - `base36` computes each of the seven places from `n` directly.
+  - `rewrite_transcript` no longer strips the line terminator before `rewrite_line`. The mutant deleting that branch survived because the branch changed nothing: a terminator is JSON whitespace and a path boundary.
+- **Deviation from the design:** the design describes the scan as a cursor with an index. Behavior and the byte spans it reports are unchanged; only the cursor's representation changed.
+- **Tradeoff:** `replace_references` now tests every position instead of jumping between first-byte hits. Still linear in the line length.
+- **Survivors killed with tests:**
+  - `base36` `<` -> `<=`: `base36_edges` asserts 9, 10, 1295, 1296 and `u32::MAX`.
+  - `Relocation::session_id`: asserted in `relocation_computes_the_destination_under_the_same_projects_root`.
+  - `snapshot` accepting any file type for the transcript: `prepare_refuses_a_transcript_that_is_a_symlink`.
+  - `skip_delimited` counting brackets inside strings: the every-value-kind line gained `["]"]` and `{"w":"}"}`.
+  - `replace_references` skipping position 0: `rewrite_line_rewrites_a_self_reference_at_the_start_of_a_segment`.
+  - `rewrite_line_moves_past_tightly_packed_scalars` pins the member loop on scalars with no whitespace around them.
+  - `Prepared::populate` accepting a non-dir at the destination: `a_file_where_the_destination_project_dir_belongs_is_refused`.
+  - `Prepared::abort` treating `NotFound` as a failure: `abort_succeeds_when_the_destination_is_already_gone`.
+  - `canonical_db_path` empty-parent filter and the `lock_path` id check: `a_catalog_not_created_yet_resolves_through_its_parent`, `lock_path_refuses_an_id_that_is_not_a_plain_file_name`.
+  - `scope_gate` leaving the row's `repo_probe` or `repo_host` in the destination evidence: `gate_classifies_the_destination_on_its_own_probe_record`, `gate_classifies_the_destination_on_its_own_host`.
+  - `reindex` counters: the upsert tally moved to `index.rs:tally` with `tally_counts_each_upsert_outcome_once`; the lock test asserts `scanned`; the ingest test asserts a fresh insert is not a backfill.
+- **Survivor removed, not tested:** `lock::try_lock` passed `LOCK_EX | LOCK_NB` to `libc::flock`. `|` -> `^` gives the same bits, so no test can tell them apart. `try_lock` now calls std's `File::try_lock`, which drops the `unsafe` block and the `libc` dependency of `sessions`.
+- **Result:** `otto mutants --diff` over the whole PR diff: 303 mutants, 155 caught, 148 unviable, 0 missed, 0 timeouts, done in 3 minutes inside the memory cap with no kernel kill.
+- **Guard for the machine:** `otto mutants` runs `cargo mutants` inside a transient systemd scope with `MemoryMax` (default 32G, `MUTANTS_MEMORY_MAX` overrides) and no swap, and defaults to 4 jobs. A runaway mutant now dies alone instead of taking the terminal's cgroup with it. The scope is skipped where user systemd is absent, which includes CI runners.

@@ -63,6 +63,7 @@ fn reindex_ingests_then_skips_unchanged() {
     assert_eq!(stats.scanned, 1);
     assert_eq!(stats.upserted, 1);
     assert_eq!(stats.skipped_unchanged, 0);
+    assert_eq!(stats.backfilled, 0, "a fresh insert is not a backfill");
     assert_eq!(db.count().unwrap(), 1);
 
     // Search reaches the indexed record by title and by body-only term.
@@ -758,4 +759,33 @@ fn apply_chain_on_a_stale_cwd_leaves_the_moved_row_alone() {
 
     apply_chain(&db, &mut Resolver::new(), UUID_A, &old_cwd, &BTreeMap::new(), &roots).unwrap();
     assert_eq!(repo_state(&db), moved);
+}
+
+/// Each upsert outcome lands in its own counter, and a backfill in neither.
+///
+/// BITES: count `SkippedUnchanged` down, or into `upserted`, and the totals differ.
+#[test]
+fn tally_counts_each_upsert_outcome_once() {
+    let mut stats = ReindexStats {
+        upserted: 2,
+        skipped_unchanged: 3,
+        ..Default::default()
+    };
+    for upsert in [
+        Upsert::Inserted,
+        Upsert::Updated,
+        Upsert::SkippedUnchanged,
+        Upsert::SkippedUnchanged,
+        Upsert::Backfilled,
+    ] {
+        tally(&mut stats, &upsert);
+    }
+    assert_eq!(
+        stats,
+        ReindexStats {
+            upserted: 4,
+            skipped_unchanged: 5,
+            ..Default::default()
+        }
+    );
 }

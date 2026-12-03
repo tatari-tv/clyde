@@ -184,6 +184,34 @@ fn gate_does_not_carry_the_override_to_the_destination() {
     );
 }
 
+/// The destination is classified on ITS probe record, not the source row's. The source is a plain
+/// dir, so its row carries a conclusive negative; the destination is a checkout with a work origin.
+///
+/// BITES: leave the row's `repo_probe` in the destination evidence and the work origin is refused
+/// as probe-negative, both sides read personal, and the move is allowed.
+#[test]
+fn gate_classifies_the_destination_on_its_own_probe_record() {
+    let fx = Fixture::new();
+    let source = fx.plain("elsewhere/scratch");
+    let target = fx.checkout("elsewhere/philo", WORK_ORIGIN);
+    let db = fx.index_session_at(&source);
+    assert_eq!(refused_scopes(&fx.gate(&db, &target)), (Scope::Personal, Scope::Work));
+}
+
+/// The destination is classified on ITS remote host, not the source row's. The source's origin
+/// names a work org on a host that is not allowlisted; the destination's is on `github.com`.
+///
+/// BITES: leave the row's `repo_host` in the destination evidence and the destination is
+/// host-refused too, both sides read personal, and the move is allowed.
+#[test]
+fn gate_classifies_the_destination_on_its_own_host() {
+    let fx = Fixture::new();
+    let source = fx.checkout("elsewhere/mirror", "git@evil.example.com:tatari-tv/philo.git");
+    let target = fx.checkout("elsewhere/philo", WORK_ORIGIN);
+    let db = fx.index_session_at(&source);
+    assert_eq!(refused_scopes(&fx.gate(&db, &target)), (Scope::Personal, Scope::Work));
+}
+
 /// A destination whose scope cannot be established is refused even when both sides would read
 /// personal: the next pass that does observe a remote could decide otherwise.
 ///

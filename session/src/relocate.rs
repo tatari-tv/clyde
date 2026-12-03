@@ -150,18 +150,17 @@ struct Reference {
 }
 
 impl Reference {
-    /// The leftmost match at or after `from` that honors the boundaries.
-    fn find_in(&self, haystack: &[u8], from: usize) -> Option<usize> {
-        let mut at = from;
-        loop {
-            let candidate = find(haystack, &self.old, at)?;
-            let next = haystack.get(candidate + self.old.len()).copied();
-            let ends = !self.bounded || next.is_none_or(ends_a_path);
-            if ends && starts_a_path(haystack, candidate) {
-                return Some(candidate);
-            }
-            at = candidate + 1;
+    /// Whether a match that honors the boundaries starts at `at`.
+    fn matches_at(&self, haystack: &[u8], at: usize) -> bool {
+        let Some(rest) = haystack.get(at..) else {
+            return false;
+        };
+        if !rest.starts_with(&self.old) {
+            return false;
         }
+        let next = rest.get(self.old.len()).copied();
+        let ends = !self.bounded || next.is_none_or(ends_a_path);
+        ends && starts_a_path(haystack, at)
     }
 }
 
@@ -256,10 +255,7 @@ fn top_level_members(text: &str) -> Result<Vec<(String, usize, usize)>> {
     if !value.is_object() {
         bail!("line containing \"cwd\" is not a JSON object");
     }
-    let mut scan = Scan {
-        bytes: text.as_bytes(),
-        at: 0,
-    };
+    let mut scan = Scan::new(text);
     let mut members = Vec::new();
     scan.skip_ws();
     scan.expect(b'{')?;
@@ -269,124 +265,135 @@ fn top_level_members(text: &str) -> Result<Vec<(String, usize, usize)>> {
     }
     loop {
         scan.skip_ws();
-        let key_start = scan.at;
+        let key_start = scan.at();
         scan.skip_string()?;
         let key: String = serde_json::from_str(
-            text.get(key_start..scan.at)
+            text.get(key_start..scan.at())
                 .ok_or_else(|| eyre!("object key is not a span of its line"))?,
         )
         .context("unreadable object key")?;
         scan.skip_ws();
         scan.expect(b':')?;
         scan.skip_ws();
-        let value_start = scan.at;
+        let value_start = scan.at();
         scan.skip_value()?;
-        members.push((key, value_start, scan.at));
+        members.push((key, value_start, scan.at()));
         scan.skip_ws();
+        let at = scan.at();
         match scan.next_byte()? {
             b',' => continue,
             b'}' => return Ok(members),
-            other => {
-                return Err(eyre!(
-                    "unexpected byte {:?} at {} in a JSON object",
-                    other as char,
-                    scan.at - 1
-                ));
-            }
+            other => return Err(eyre!("unexpected byte {:?} at {at} in a JSON object", other as char)),
         }
     }
 }
 
-/// A cursor over the bytes of one already-validated JSON line.
+/// A forward-only cursor over the bytes of one already-validated JSON line.
+///
+/// The cursor is the unread tail of the line, and the only way to move it is to drop bytes from
+/// the front. It cannot stand still across [`Scan::next_byte`] or move back, so a caller that
+/// loops on it ends with the line. An index stepped inside a loop has neither property: one
+/// arithmetic slip leaves it in place or walks it backward, and [`top_level_members`] then
+/// collects the same member forever.
 struct Scan<'a> {
-    bytes: &'a [u8],
-    at: usize,
+    len: usize,
+    rest: &'a [u8],
 }
 
-impl Scan<'_> {
+impl<'a> Scan<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            len: text.len(),
+            rest: text.as_bytes(),
+        }
+    }
+
+    /// The cursor's byte offset in the line.
+    fn at(&self) -> usize {
+        self.len - self.rest.len()
+    }
+
+    fn advance(&mut self, count: usize) {
+        self.rest = self.rest.get(count..).unwrap_or_default();
+    }
+
     fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.at).copied()
+        self.rest.first().copied()
     }
 
     fn next_byte(&mut self) -> Result<u8> {
-        let byte = self
-            .peek()
-            .ok_or_else(|| eyre!("JSON line ended early at {}", self.at))?;
-        self.at += 1;
+        let (&byte, rest) = self
+            .rest
+            .split_first()
+            .ok_or_else(|| eyre!("JSON line ended early at {}", self.at()))?;
+        self.rest = rest;
         Ok(byte)
     }
 
     fn expect(&mut self, want: u8) -> Result<()> {
+        let at = self.at();
         let got = self.next_byte()?;
         if got != want {
-            bail!(
-                "expected {:?} at {}, found {:?}",
-                want as char,
-                self.at - 1,
-                got as char
-            );
+            bail!("expected {:?} at {at}, found {:?}", want as char, got as char);
         }
         Ok(())
     }
 
     fn skip_ws(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
-        }
+        let count = self
+            .rest
+            .iter()
+            .take_while(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+            .count();
+        self.advance(count);
     }
 
     /// Past a string, opening quote at the cursor, closing quote consumed.
     fn skip_string(&mut self) -> Result<()> {
-        self.expect(b'"')?;
-        loop {
-            match self.next_byte()? {
-                b'\\' => {
-                    self.next_byte()?;
-                }
-                b'"' => return Ok(()),
-                _ => {}
-            }
+        if self.peek() != Some(b'"') {
+            bail!("expected a string at {}", self.at());
         }
+        self.skip_delimited()
     }
 
-    /// Past one value of any kind, tracking nesting so brackets inside strings do not count.
+    /// Past one string, object or array whose opening byte is at the cursor, closing byte
+    /// consumed. Brackets inside strings do not count, and an escaped quote does not end a string.
+    fn skip_delimited(&mut self) -> Result<()> {
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (offset, &byte) in self.rest.iter().enumerate() {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = !in_string,
+                _ if in_string => {}
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 && !in_string {
+                self.advance(offset + 1);
+                return Ok(());
+            }
+        }
+        Err(eyre!("JSON line ended inside the value at {}", self.at()))
+    }
+
+    /// Past one value of any kind.
     fn skip_value(&mut self) -> Result<()> {
         match self.peek() {
-            Some(b'"') => self.skip_string(),
-            Some(b'{' | b'[') => {
-                let mut depth = 0usize;
-                loop {
-                    match self.peek() {
-                        Some(b'"') => self.skip_string()?,
-                        Some(b'{' | b'[') => {
-                            depth += 1;
-                            self.at += 1;
-                        }
-                        Some(b'}' | b']') => {
-                            depth -= 1;
-                            self.at += 1;
-                            if depth == 0 {
-                                return Ok(());
-                            }
-                        }
-                        Some(_) => self.at += 1,
-                        None => {
-                            return Err(eyre!("JSON line ended inside a nested value"));
-                        }
-                    }
-                }
-            }
+            Some(b'"' | b'{' | b'[') => self.skip_delimited(),
             Some(_) => {
-                let start = self.at;
-                while !matches!(
-                    self.peek(),
-                    None | Some(b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
-                ) {
-                    self.at += 1;
+                let count = self
+                    .rest
+                    .iter()
+                    .take_while(|byte| !matches!(byte, b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r'))
+                    .count();
+                if count == 0 {
+                    bail!("empty JSON value at {}", self.at());
                 }
-                if self.at == start {
-                    bail!("empty JSON value at {start}");
-                }
+                self.advance(count);
                 Ok(())
             }
             None => Err(eyre!("JSON line ended before a value")),
@@ -394,7 +401,7 @@ impl Scan<'_> {
     }
 }
 
-/// Rewrite one transcript line (without its trailing newline).
+/// Rewrite one transcript line, with or without its line terminator.
 ///
 /// A line containing `"cwd"` must parse as a JSON object, or the move is refused: a truncated or
 /// malformed line could hide a primary-cwd value. Each top-level `cwd` whose string value equals
@@ -439,58 +446,39 @@ fn primary_cwd_spans(line: &[u8], primary_cwd: &str) -> Result<Vec<(usize, usize
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    find(haystack, needle, 0).is_some()
-}
-
-fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    let first = *needle.first()?;
-    let mut at = from;
-    while let Some(offset) = haystack.get(at..)?.iter().position(|&b| b == first) {
-        let candidate = at + offset;
-        if haystack.get(candidate..candidate + needle.len()) == Some(needle) {
-            return Some(candidate);
-        }
-        at = candidate + 1;
-    }
-    None
+    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
 }
 
 /// Append `segment` to `out`, replacing every occurrence of each reference, leftmost first.
+///
+/// One pass over the positions of `segment`, so the walk ends with the segment whatever a match
+/// reports: a search loop that re-seeks from a cursor never ends if the cursor fails to advance.
 fn replace_references(segment: &[u8], references: &[Reference], out: &mut Vec<u8>) {
-    let mut cursor = 0;
-    loop {
-        let next = references
-            .iter()
-            .filter_map(|r| r.find_in(segment, cursor).map(|at| (at, r.old.len(), &r.new)))
-            .min_by_key(|(at, ..)| *at);
-        match next {
-            Some((at, len, new)) => {
-                out.extend_from_slice(segment.get(cursor..at).unwrap_or_default());
-                out.extend_from_slice(new);
-                cursor = at + len;
-            }
-            None => {
-                out.extend_from_slice(segment.get(cursor..).unwrap_or_default());
-                return;
-            }
+    let mut copied = 0;
+    for at in 0..segment.len() {
+        if at < copied {
+            continue;
+        }
+        if let Some(reference) = references.iter().find(|reference| reference.matches_at(segment, at)) {
+            out.extend_from_slice(segment.get(copied..at).unwrap_or_default());
+            out.extend_from_slice(&reference.new);
+            copied = at + reference.old.len();
         }
     }
+    out.extend_from_slice(segment.get(copied..).unwrap_or_default());
 }
 
 /// Rewrite a whole transcript, line by line, keeping every line terminator as it was.
 /// A malformed line is reported with its 1-based line number.
+///
+/// Each line goes to [`rewrite_line`] with its terminator attached. A terminator is JSON
+/// whitespace and a path boundary, so it changes neither the parse nor a match, and it is copied
+/// through with the rest of the line.
 pub fn rewrite_transcript(bytes: &[u8], rewrite: &Rewrite) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len());
-    for (index, chunk) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
-        let (line, newline) = match chunk.split_last() {
-            Some((b'\n', line)) => (line, true),
-            _ => (chunk, false),
-        };
+    for (index, line) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
         let rewritten = rewrite_line(line, rewrite).with_context(|| format!("line {}", index + 1))?;
         out.extend_from_slice(&rewritten);
-        if newline {
-            out.push(b'\n');
-        }
     }
     Ok(out)
 }

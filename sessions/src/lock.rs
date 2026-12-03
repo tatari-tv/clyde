@@ -9,8 +9,7 @@
 //! The lock file is never removed: unlinking a flocked path lets a third process lock a fresh inode
 //! while the second still holds the old one. One empty file per session ever locked is the cost.
 
-use std::fs::{self, File};
-use std::os::fd::AsRawFd;
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use eyre::{Context, Result, bail};
@@ -68,17 +67,14 @@ pub fn try_lock(db_path: &Path, session_id: &str) -> Result<Option<SessionLock>>
         .write(true)
         .open(&path)
         .with_context(|| format!("failed to open the session lock {}", path.display()))?;
-    // SAFETY: the fd is owned by `file`, open for the duration of the call.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc != 0 {
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+    match file.try_lock() {
+        Ok(()) => Ok(Some(SessionLock { _file: file })),
+        Err(TryLockError::WouldBlock) => {
             debug!("lock::try_lock: held elsewhere path={}", path.display());
-            return Ok(None);
+            Ok(None)
         }
-        return Err(err).with_context(|| format!("failed to lock {}", path.display()));
+        Err(TryLockError::Error(e)) => Err(e).with_context(|| format!("failed to lock {}", path.display())),
     }
-    Ok(Some(SessionLock { _file: file }))
 }
 
 /// Take the move's lock for `session_id`, or refuse when a move or a reindex holds it.

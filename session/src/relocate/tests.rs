@@ -183,7 +183,7 @@ fn rewrite_line_replaces_self_references_but_not_lookalikes() {
 /// different file the move does not carry, so its path stays. The same path ending at the closing
 /// quote is the transcript and is rewritten, also later in the same line.
 ///
-/// BITES: drop the boundary check in `Reference::find_in` and the `.bak` path is rewritten.
+/// BITES: drop the boundary check in `Reference::matches_at` and the `.bak` path is rewritten.
 #[test]
 fn rewrite_line_leaves_a_transcript_lookalike_with_a_longer_name() {
     let fx = Fixture::new();
@@ -230,7 +230,7 @@ fn rewrite_line_rewrites_the_transcript_only_before_an_explicit_terminator() {
 /// The plain path after a quote, an escaped newline, a paren or a space is rewritten, and so is a
 /// descendant of `<old>/<id>/`.
 ///
-/// BITES: drop `starts_a_path` from `Reference::find_in` and both `/backup` lookalikes are
+/// BITES: drop `starts_a_path` from `Reference::matches_at` and both `/backup` lookalikes are
 /// rewritten.
 #[test]
 fn rewrite_line_rewrites_a_self_reference_only_at_a_path_start() {
@@ -263,12 +263,43 @@ fn rewrite_line_rewrites_a_self_reference_only_at_a_path_start() {
     }
 }
 
+/// A self-reference at the very first byte of a segment is rewritten: at the start of a line, and
+/// right after a spliced cwd value. Two references in one segment are both rewritten, each once.
+///
+/// BITES: skip position 0 in `replace_references` (`at <= copied`) and the leading path stays.
+#[test]
+fn rewrite_line_rewrites_a_self_reference_at_the_start_of_a_segment() {
+    let fx = Fixture::new();
+    let transcript = json_str(&fx.source_ref(&format!("{ID}.jsonl")));
+    let moved = json_str(&fx.dest_ref(&format!("{ID}.jsonl")));
+    let bare = transcript.trim_matches('"');
+    let bare_moved = moved.trim_matches('"');
+    assert_eq!(rewrite_str(bare, &fx.relocation).unwrap(), bare_moved);
+    assert_eq!(
+        rewrite_str(&format!("{bare} {bare}"), &fx.relocation).unwrap(),
+        format!("{bare_moved} {bare_moved}")
+    );
+}
+
+/// A scalar directly before a comma, with no whitespace on either side, is skipped as one member
+/// and the scan moves on to the next key.
+///
+/// BITES: any scan that leaves the cursor before the value it just read re-reads the same member
+/// and never reaches the cwd.
+#[test]
+fn rewrite_line_moves_past_tightly_packed_scalars() {
+    let fx = Fixture::new();
+    let line = format!(r#"{{"f":false,"t":true,"z":null,"n":12345,"cwd":"{PRIMARY}"}}"#);
+    let want = format!(r#"{{"f":false,"t":true,"z":null,"n":12345,"cwd":"{TARGET}"}}"#);
+    assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want);
+}
+
 /// The member scan skips every value kind, including brackets, quotes, and a `"cwd"` key text
 /// hidden inside strings and nested containers, and lands on the real top-level cwd span.
 #[test]
 fn rewrite_line_scans_past_every_value_kind_to_the_top_level_cwd() {
     let fx = Fixture::new();
-    let prefix = r#"{ "a" : [1, {"cwd":"}]\"{["}, "x\"y"], "b":{"c":[[]],"d":"\\"}, "t":true, "f":false, "z":null, "e":-1.5e+3,"k\"cwd":"v","#;
+    let prefix = r#"{ "a" : [1, {"cwd":"}]\"{["}, "x\"y"], "b":{"c":[[]],"d":"\\"}, "u":["]"], "v":{"w":"}"}, "t":true, "f":false, "z":null, "e":-1.5e+3,"k\"cwd":"v","#;
     let line = format!(r#"{prefix} "cwd" : "{PRIMARY}" }}"#);
     let want = format!(r#"{prefix} "cwd" : "{TARGET}" }}"#);
     assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want);
@@ -314,6 +345,7 @@ fn relocation_computes_the_destination_under_the_same_projects_root() {
         fx.relocation.dest_transcript(),
         fx.relocation.dest_dir().join(format!("{ID}.jsonl"))
     );
+    assert_eq!(fx.relocation.session_id(), ID);
 }
 
 #[test]
@@ -509,6 +541,22 @@ fn a_parent_only_session_relocates() {
     );
 }
 
+/// The transcript itself must be a regular file: a symlink there would have the move copy, then
+/// delete, whatever it points at.
+///
+/// BITES: accept any file type for the transcript in `snapshot` and the symlink is followed.
+#[test]
+fn prepare_refuses_a_transcript_that_is_a_symlink() {
+    let fx = Fixture::new();
+    let real = fx.tmp.path().join("real.jsonl");
+    fs::write(&real, b"{}\n").unwrap();
+    std::os::unix::fs::symlink(&real, fx.relocation.source_transcript()).unwrap();
+    let err = prepare(&fx.relocation).unwrap_err();
+    assert!(err.to_string().contains("not a regular file"), "got {err}");
+    assert!(!fx.relocation.dest_dir().exists());
+    assert_eq!(fs::read(&real).unwrap(), b"{}\n");
+}
+
 #[test]
 fn prepare_refuses_a_session_with_no_live_transcript() {
     let fx = Fixture::new();
@@ -582,6 +630,42 @@ fn a_destination_created_after_preflight_is_not_overwritten() {
         "the foreign file is byte-identical"
     );
     assert_eq!(tree_state(r.source_dir()), source_before);
+}
+
+/// A regular file sitting where the destination project dir belongs is refused at the dir itself.
+///
+/// BITES: accept `AlreadyExists` without checking the path is a dir and prepare goes on to write
+/// under a file, failing later with a different error.
+#[test]
+fn a_file_where_the_destination_project_dir_belongs_is_refused() {
+    let fx = Fixture::new();
+    populate_full_source(&fx);
+    let r = &fx.relocation;
+    fs::write(r.dest_dir(), b"in the way").unwrap();
+
+    let err = prepare(r).unwrap_err();
+
+    assert!(
+        err.to_string()
+            .contains(&format!("failed to create {}", r.dest_dir().display())),
+        "got {err:#}"
+    );
+    assert_eq!(fs::read(r.dest_dir()).unwrap(), b"in the way");
+}
+
+/// Abort succeeds when what prepare created is already gone: a missing path needs no rollback.
+///
+/// BITES: treat `NotFound` from `remove_file` or `remove_dir` as a failure and abort errors.
+#[test]
+fn abort_succeeds_when_the_destination_is_already_gone() {
+    let fx = Fixture::new();
+    populate_full_source(&fx);
+    let r = &fx.relocation;
+    let prepared = prepare(r).unwrap();
+    assert!(prepared.created().count() > 1);
+    fs::remove_dir_all(r.dest_dir()).unwrap();
+
+    prepared.abort().unwrap();
 }
 
 #[test]
