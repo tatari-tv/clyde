@@ -241,6 +241,8 @@ fn rewrite_line_rewrites_a_self_reference_only_at_a_path_start() {
         format!("/backup{transcript}"),
         format!("/backup{tool}"),
         format!("~{transcript}"),
+        format!("/backup\\n{transcript}"),
+        format!("/backup\\n{tool}"),
     ] {
         let line = serde_json::json!({"a": nested}).to_string();
         assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), line, "{nested}");

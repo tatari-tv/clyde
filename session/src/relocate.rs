@@ -182,11 +182,16 @@ fn starts_a_path(haystack: &[u8], at: usize) -> bool {
     ) {
         return true;
     }
-    let escaped = prev_at
-        .checked_sub(1)
-        .and_then(|i| haystack.get(i))
-        .is_some_and(|&b| b == b'\\');
-    escaped && matches!(prev, b'n' | b't' | b'r')
+    // `\n` is an escape only when an odd run of backslashes precedes the `n`: `\\n` is an escaped
+    // backslash followed by a literal `n`, which continues another path.
+    let backslashes = haystack
+        .get(..prev_at)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count();
+    backslashes % 2 == 1 && matches!(prev, b'n' | b't' | b'r')
 }
 
 /// A byte that ends a path where it sits in a transcript line: the closing quote, a JSON escape
