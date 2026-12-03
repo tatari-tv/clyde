@@ -117,3 +117,9 @@ Source: the round 2 implementation audit synthesis, items 1-7. One fix-forward c
 ### Open questions
 - Should a settled-personal source be allowed into a provisional-personal destination whose basis is a personal git origin (`Basis::GitOrigin`, never settled by design)? Today it is refused under item 2's rule; allowing it would need a basis-aware exception.
 - Deferred, per the synthesis, not done here: item 8, the append-loss window between snapshot and unlink in `finish` (inherent to stat-then-unlink, already accepted Low/High in Risks, with the live guard in front). Item 9, verify does not compare `repo_probe` or host (concurrency-only, unverified end to end). Item 10, live-guard edge cases: a `{}` registry file or one without `sessionId` reads as Clear, and the body pid is trusted over the filename (all local registry files are well-formed; unverified by the synthesis). Item 11, self-reference lookalikes such as `<id>.jsonl.bak` are rewritten, and FTS/`first_prompt` keep the old self-reference because the mtime is preserved (cosmetic). Item 12, a relative `--projects-dir` catalog makes `roots_of` refuse, and `move --help` has no REQUIRED TOOLS block (unverified by the synthesis).
+
+## Orchestrator decision: provisional same-scope destinations stay refused
+
+- The audit fold-in's open question: a settled-personal source moving to an unanchored checkout with a personal git origin is refused, because `git_origin_decision` never settles.
+- Decision: keep the refusal. An unsettled destination answer can still flip with the touch set, which is the personal-to-work leak the gate exists to stop. Fail closed; the operator moves to a destination whose scope is settled (an anchored root).
+- Revisit only if a refused move of this shape is reported.
