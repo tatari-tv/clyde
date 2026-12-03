@@ -31,14 +31,14 @@ fn aliases_of_one_catalog_share_one_lock() {
         lock_path(&real.join("new.db"), SID).unwrap()
     );
 
-    let held = lock_for_move(&alias_db, SID).unwrap();
+    let held = lock_settled(&alias_db, SID);
     assert!(
         try_lock(&real_db, SID).unwrap().is_none(),
         "the real path must see the alias's lock"
     );
     assert!(try_lock(&linked_db, SID).unwrap().is_none(), "the file symlink too");
     drop(held);
-    assert!(try_lock(&real_db, SID).unwrap().is_some());
+    drop(lock_settled(&real_db, SID));
 }
 
 /// `Db::path` is the canonical catalog path, the one the lock keys on, whatever alias opened it.

@@ -90,5 +90,28 @@ pub fn lock_for_move(db_path: &Path, session_id: &str) -> Result<SessionLock> {
     }
 }
 
+/// Test-only: take the lock, waiting out a transient holder.
+///
+/// A lock released by one test thread can stay held for a moment after its `File` closes: a
+/// sibling test thread that forks a child (`git`) in that window duplicates the descriptor, and the
+/// open file description keeps the `flock` until the child execs (`O_CLOEXEC` closes it there).
+/// Measured: 2 of 40 parallel `index::tests` runs hit it; the holder was gone by the time `/proc`
+/// was scanned, and an immediate retry succeeded. A test asserting "the lock is free now" waits for
+/// that window instead of failing on it.
+#[cfg(test)]
+pub(crate) fn lock_settled(db_path: &Path, session_id: &str) -> SessionLock {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(lock) = try_lock(db_path, session_id).unwrap_or(None) {
+            return lock;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session lock for {session_id} stayed held for 5s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[cfg(test)]
 mod tests;

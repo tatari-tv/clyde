@@ -591,10 +591,16 @@ fn unrelated_session_is_untouched() {
 /// A second move of the same session while one holds the per-session move lock refuses and
 /// changes nothing.
 ///
-/// BITES: drop `lock::acquire` from `cmd_move` and this move succeeds.
+/// The lock is held by a `flock(1)` child, never by this test process: a `flock` lives on the open
+/// file description, and sibling tests here fork children constantly, so a descriptor this process
+/// opened could stay duplicated (and the lock held) for a moment after it closed. The child's
+/// release is deterministic: EOF on its stdin ends it, and `wait` returns once both its fds are gone.
+///
+/// BITES: drop `lock_for_move` from `cmd_move` and this move succeeds.
 #[test]
 fn concurrent_move_of_the_same_session_refuses_and_changes_nothing() {
-    use std::os::fd::AsRawFd;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
     let fx = Fixture::new();
     let src = fx.dir("work/alpha");
     let dst = fx.dir("work/target");
@@ -604,10 +610,19 @@ fn concurrent_move_of_the_same_session_refuses_and_changes_nothing() {
 
     let lock_dir = fx.db_path.parent().unwrap().join("move-locks");
     fs::create_dir_all(&lock_dir).unwrap();
-    let held = fs::File::create(lock_dir.join(format!("{SID_ALPHA}.lock"))).unwrap();
-    // SAFETY: the fd is owned by `held`, open for the duration of the call.
-    let rc = unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    assert_eq!(rc, 0, "test could not take the move lock");
+    let mut holder = Command::new("flock")
+        .arg("-n")
+        .arg(lock_dir.join(format!("{SID_ALPHA}.lock")))
+        .args(["-c", "echo held; read _ || true"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("flock(1) from util-linux");
+    let mut line = String::new();
+    BufReader::new(holder.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "held", "the flock child could not take the move lock");
 
     let out = fx.mv(&[SID_ALPHA], &dst);
     assert!(
@@ -620,7 +635,8 @@ fn concurrent_move_of_the_same_session_refuses_and_changes_nothing() {
         "nothing may land at the destination"
     );
 
-    drop(held);
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
     let ok = fx.mv(&[SID_ALPHA], &dst);
     assert_eq!(ok.status.code(), Some(0), "the move runs once the lock is free: {ok:?}");
 }
