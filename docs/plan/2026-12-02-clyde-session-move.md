@@ -298,7 +298,7 @@ Applied to the parent `<id>.jsonl` and every `<id>/subagents/*.jsonl`:
 | Risk | Likelihood | Impact | Mitigation |
 |------|------------|--------|------------|
 | Claude Code changes its dir encoding | Low | High | Encoder vectors from real dirs; the corpus check fails loudly |
-| A live writer appends to the source mid-move | Low | High | Preflight live guard; re-check before commit; re-stat before removal keeps both copies and exits 1 |
+| A live writer appends to the source mid-move | Low | High | Preflight live guard; re-check before commit; re-stat before removal keeps both copies and exits 1. Residual, accepted: the re-stat in `finish` and the unlink are not atomic, so an append landing between them is lost. Claude Code exposes no writer lock to coordinate with; the live guard and the pre-commit re-check narrow the window but do not close it |
 | pid reuse makes a dead session look live | Low | Low | The refusal names the pid file; the operator deletes the stale file |
 | A reindex running during the move writes the old cwd's repo back (`index.rs` reads rows before it probes) or flips `archived` | Low | Med | Step 8 re-reads the row and re-applies `Db::relocate` once; `archived` self-heals on the next reindex because the target exists |
 | The rewrite alters unrelated bytes | Low | High | `&RawValue` span splice; byte-identity assertions in Phase 2 |
