@@ -78,6 +78,12 @@ fn tree_state(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime, u32)> {
     state
 }
 
+/// `s` as a quoted JSON string. Fixture paths live under a tempdir, and a valid Unix `TMPDIR` can
+/// hold a `"` or `\`, so every path goes into a fixture line encoded, the way Claude Code writes it.
+fn json_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap()
+}
+
 fn rewrite_str(line: &str, relocation: &Relocation) -> Result<String> {
     rewrite_line(line.as_bytes(), relocation.rewrite()).map(|b| String::from_utf8(b).unwrap())
 }
@@ -158,11 +164,17 @@ fn rewrite_line_replaces_self_references_but_not_lookalikes() {
     let tool = fx.source_ref(&format!("{ID}/tool-results/abc.txt"));
     let transcript = fx.source_ref(&format!("{ID}.jsonl"));
     let other_session = fx.source_ref("aaaaaaaa-0000-0000-0000-000000000000/tool-results/x.txt");
-    let line = format!(r#"{{"text":"saved {tool} and {transcript}; {other_session}"}}"#);
+    let line = format!(
+        r#"{{"text":{}}}"#,
+        json_str(&format!("saved {tool} and {transcript}; {other_session}"))
+    );
     let want = format!(
-        r#"{{"text":"saved {} and {}; {other_session}"}}"#,
-        fx.dest_ref(&format!("{ID}/tool-results/abc.txt")),
-        fx.dest_ref(&format!("{ID}.jsonl")),
+        r#"{{"text":{}}}"#,
+        json_str(&format!(
+            "saved {} and {}; {other_session}",
+            fx.dest_ref(&format!("{ID}/tool-results/abc.txt")),
+            fx.dest_ref(&format!("{ID}.jsonl")),
+        ))
     );
     assert_eq!(rewrite_str(&line, &fx.relocation).unwrap(), want);
 }
@@ -284,8 +296,14 @@ fn fixture_transcript(fx: &Fixture) -> (String, String) {
             r#"{"type":"assistant","text":"café ☃ \/ \n","cwd":"/home/u/other"}"#.to_string(),
         ),
         (
-            format!(r#"{{"type":"user","toolUseResult":"Output saved to {tool_src}"}}"#),
-            format!(r#"{{"type":"user","toolUseResult":"Output saved to {tool_dst}"}}"#),
+            format!(
+                r#"{{"type":"user","toolUseResult":{}}}"#,
+                json_str(&format!("Output saved to {tool_src}"))
+            ),
+            format!(
+                r#"{{"type":"user","toolUseResult":{}}}"#,
+                json_str(&format!("Output saved to {tool_dst}"))
+            ),
         ),
         (r#"{"type":"summary"}"#.to_string(), r#"{"type":"summary"}"#.to_string()),
     ];
@@ -300,8 +318,8 @@ fn populate_full_source(fx: &Fixture) -> String {
     fx.write(&r.source_transcript(), transcript.as_bytes(), old_mtime(0), 0o600);
     let tree = r.source_tree();
     let sub = format!(
-        "{{\"cwd\":\"{PRIMARY}\",\"isSidechain\":true}}\n{{\"text\":\"{}\"}}\n",
-        fx.source_ref(&format!("{ID}/tool-results/abc.txt"))
+        "{{\"cwd\":\"{PRIMARY}\",\"isSidechain\":true}}\n{{\"text\":{}}}\n",
+        json_str(&fx.source_ref(&format!("{ID}/tool-results/abc.txt")))
     );
     fx.write(
         &tree.join("subagents/agent-a1.jsonl"),
@@ -354,11 +372,12 @@ fn prepare_and_finish_relocate_the_full_fixture() {
     );
     assert_eq!(got.matches(&format!("\"cwd\":\"{PRIMARY}/sub\"")).count(), 1);
     assert_eq!(got.matches("\"cwd\":\"/home/u/other\"").count(), 2);
-    let old_prefix = fx.source_ref(ID);
+    let old_prefix = json_str(&fx.source_ref(ID));
+    let old_prefix = old_prefix.trim_matches('"');
     let dest_state = tree_state(r.dest_dir());
     for (path, (bytes, ..)) in &dest_state {
         assert!(
-            !String::from_utf8_lossy(bytes).contains(&old_prefix),
+            !String::from_utf8_lossy(bytes).contains(old_prefix),
             "{} still names the old location",
             path.display()
         );
