@@ -807,6 +807,7 @@ fn a_no_change_skip_leaves_the_export_revision_untouched() {
 fn set_git_origin(db: &Db, session_id: &str, repo: &str) {
     db.upsert_repo(
         session_id,
+        None,
         &common::repo::Resolved {
             repo: repo.to_string(),
             source: common::repo::RepoSource::GitOrigin,
@@ -921,6 +922,7 @@ fn scope_never_upgrades_personal_to_work_on_a_later_probe() {
     // Step 1: the probe was conclusive, and the reindex recorded it.
     db.record_probe(
         UUID_A,
+        None,
         &common::repo::ProbeOutcome::NoOrigin,
         dt("2026-07-01T00:00:00Z"),
     )
@@ -981,6 +983,7 @@ fn clearing_the_probe_record_recovers_a_refused_session() {
     insert(&db, tmp.path(), UUID_A, "/Users/stephen/code/work/philo", &parent);
     db.record_probe(
         UUID_A,
+        None,
         &common::repo::ProbeOutcome::NoOrigin,
         dt("2026-07-01T00:00:00Z"),
     )
@@ -1016,7 +1019,7 @@ fn a_scope_override_beats_a_refusal_in_both_directions() {
     let db = Db::open_memory().unwrap();
     let parent = write_transcript(tmp.path(), UUID_A, "genuinely work");
     insert(&db, tmp.path(), UUID_A, "/Users/stephen/code/work/philo", &parent);
-    db.record_probe(UUID_A, &common::repo::ProbeOutcome::NoOrigin, now)
+    db.record_probe(UUID_A, None, &common::repo::ProbeOutcome::NoOrigin, now)
         .unwrap();
     set_git_origin(&db, UUID_A, "tatari-tv/philo");
     db.set_scope_override(UUID_A, crate::db::OVERRIDE_WORK, "stale probe", "saidler@desk", now)
@@ -1117,6 +1120,7 @@ fn an_unreadable_repo_source_warns_instead_of_being_swallowed() {
     }
     db.upsert_repo(
         SID,
+        None,
         &common::repo::Resolved {
             repo: "tatari-tv/philo".into(),
             source: common::repo::RepoSource::GitOrigin,

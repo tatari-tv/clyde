@@ -247,6 +247,12 @@ fn apply_chain(
     roots: &[PathBuf],
 ) -> Result<()> {
     let Observation { probe, resolved } = observe(db, resolver, cwd, repos_touched, roots);
+    // Every session write below is held to the cwd this chain probed: an unchanged session takes no
+    // lock, so a `clyde session move` may have committed since `cwd` was read, and facts about the
+    // OLD cwd (a rank-0 git origin above all, which no later pass can downgrade) must not land on
+    // the moved row. A mismatch writes nothing; the next pass resolves the current cwd.
+    let observed = cwd.to_string_lossy();
+    let if_cwd = Some(observed.as_ref());
     // Record the NEGATIVE first, before the attribution is written. This is the observation the
     // routing gate needs and the only thing that separates the Problem 1 leak (the session ran with
     // no origin, a remote appeared later, a later probe succeeded) from an ordinary teammate whose
@@ -256,7 +262,7 @@ fn apply_chain(
     // `Db::record_probe` writes only for a CONCLUSIVE outcome and refuses everything else, so a
     // `safe.directory` refusal, a vanished drive, a blocked root, or a containment rejection records
     // nothing and locks nothing out.
-    db.record_probe(session_id, &probe, Utc::now())?;
+    db.record_probe(session_id, if_cwd, &probe, Utc::now())?;
     // Persist the HOST alongside, when the probe resolved one. Without it a later host-policy change
     // could only be applied by a live reprobe, which is the retro-observation defect the probe record
     // exists to close. Rows indexed before v13 keep a NULL host and are handled strip-only. The slug
@@ -264,15 +270,15 @@ fn apply_chain(
     // An origin git reported but nobody can parse is also a fact about the current remote: without
     // it, a checkout re-pointed at one keeps its old slug's host trust (PR #96 review).
     if let (Some(host), Some(slug)) = (probe.resolved_host(), probe.resolved_slug()) {
-        db.record_repo_host(session_id, host, slug)?;
+        db.record_repo_host(session_id, if_cwd, host, slug)?;
     } else if probe == ProbeOutcome::UnparseableOrigin {
-        db.record_unparseable_origin(session_id)?;
+        db.record_unparseable_origin(session_id, if_cwd)?;
     }
 
     let Some(resolved) = resolved else {
         return Ok(());
     };
-    db.upsert_repo(session_id, &resolved)?;
+    db.upsert_repo(session_id, if_cwd, &resolved)?;
     // Every rule-1 (GitOrigin) success is fresh live evidence for rule 2's learned map:
     // latest-observation-wins, so a path deleted and re-cloned as a different repo self-corrects
     // (see the design doc's "opposite write policies").

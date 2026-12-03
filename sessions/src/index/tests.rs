@@ -701,3 +701,115 @@ fn reindex_skips_a_session_whose_move_lock_is_held() {
     assert_eq!(stats.skipped_locked, 0, "{stats:?}");
     assert_ne!(db.get(UUID_A).unwrap().unwrap().n_msgs, locked_before.n_msgs);
 }
+
+/// Point `UUID_A`'s row at `new_cwd` the way a committed `clyde session move` does: a path-guess
+/// repo (rank 3) and no probe stamp, host or slug.
+fn simulate_move(db: &Db, new_cwd: &Path) {
+    let rec = db.get(UUID_A).unwrap().unwrap();
+    db.relocate(
+        UUID_A,
+        rec.transcript_path.to_str().unwrap(),
+        None,
+        &crate::RelocateRow {
+            cwd: new_cwd.to_string_lossy().into_owned(),
+            project_dir: "/moved".to_string(),
+            transcript_path: format!("/moved/{UUID_A}.jsonl"),
+            facts: DestFacts {
+                probe: ProbeOutcome::NotARepo,
+                resolved: Some(Resolved {
+                    repo: "scottidler/moved".to_string(),
+                    source: RepoSource::PathGuess,
+                }),
+                repo_probe: None,
+                repo_host: None,
+                repo_host_slug: None,
+            },
+        },
+    )
+    .unwrap();
+}
+
+/// The session's repo and routing columns, plus its rank.
+fn repo_state(db: &Db) -> (Option<crate::GateEvidence>, Option<i64>) {
+    (
+        db.gate_evidence(UUID_A).unwrap(),
+        db.repo_of(UUID_A).unwrap().map(|r| r.rank),
+    )
+}
+
+/// Every repo-chain write is held to the cwd the chain observed. A move committed after the
+/// reindex read the row: the chain then probes the OLD cwd, and none of its facts may land on the
+/// moved row. With the stale cwd, `record_probe`, `record_repo_host`, `record_unparseable_origin`
+/// and `upsert_repo` all write nothing; with the current cwd they write as before.
+///
+/// BITES: drop `cwd IS ?5` from `upsert_repo` and the stale rank-0 git origin overwrites the moved
+/// row's path guess.
+#[test]
+fn repo_chain_writes_skip_a_row_whose_cwd_moved() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let projects = tmp.path().join("projects");
+    let old_cwd = tmp.path().join("elsewhere/old");
+    let new_cwd = tmp.path().join("moved/here");
+    write(
+        &projects.join("-elsewhere-old").join(format!("{UUID_A}.jsonl")),
+        &[&user_message(&old_cwd, UUID_A, "2026-06-21T10:00:00Z")],
+    );
+    let db = Db::open_memory().unwrap();
+    reindex(&db, &projects, &[tmp.path().join("repos")]).unwrap();
+    simulate_move(&db, &new_cwd);
+    let moved = repo_state(&db);
+    let stale = old_cwd.to_string_lossy().into_owned();
+    let stale = Some(stale.as_str());
+
+    let origin = Resolved {
+        repo: "tatari-tv/philo".to_string(),
+        source: RepoSource::GitOrigin,
+    };
+    db.record_probe(UUID_A, stale, &ProbeOutcome::NotARepo, Utc::now())
+        .unwrap();
+    db.record_repo_host(UUID_A, stale, "github.com", "tatari-tv/philo")
+        .unwrap();
+    db.record_unparseable_origin(UUID_A, stale).unwrap();
+    db.upsert_repo(UUID_A, stale, &origin).unwrap();
+    assert_eq!(
+        repo_state(&db),
+        moved,
+        "no write keyed on the old cwd may touch the moved row"
+    );
+
+    // The current cwd still writes: normal resolution is unchanged.
+    let current = new_cwd.to_string_lossy().into_owned();
+    db.upsert_repo(UUID_A, Some(&current), &origin).unwrap();
+    assert_eq!(
+        db.repo_of(UUID_A).unwrap().unwrap().repo.as_deref(),
+        Some("tatari-tv/philo")
+    );
+}
+
+/// The wiring: `apply_chain` over a git checkout at the OLD cwd, run after the move committed,
+/// leaves the moved row as the move wrote it.
+#[test]
+fn apply_chain_on_a_stale_cwd_leaves_the_moved_row_alone() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let projects = tmp.path().join("projects");
+    let old_cwd = tmp.path().join("elsewhere/philo");
+    git_init(&old_cwd);
+    add_origin(&old_cwd, "git@github.com:tatari-tv/philo.git");
+    write(
+        &projects.join("-elsewhere-philo").join(format!("{UUID_A}.jsonl")),
+        &[&user_message(&old_cwd, UUID_A, "2026-06-21T10:00:00Z")],
+    );
+    let roots = vec![tmp.path().join("repos")];
+    let db = Db::open_memory().unwrap();
+    reindex(&db, &projects, &roots).unwrap();
+    assert_eq!(
+        db.repo_of(UUID_A).unwrap().unwrap().repo.as_deref(),
+        Some("tatari-tv/philo"),
+        "control: the chain resolves the checkout before the move"
+    );
+    simulate_move(&db, &tmp.path().join("moved/here"));
+    let moved = repo_state(&db);
+
+    apply_chain(&db, &mut Resolver::new(), UUID_A, &old_cwd, &BTreeMap::new(), &roots).unwrap();
+    assert_eq!(repo_state(&db), moved);
+}

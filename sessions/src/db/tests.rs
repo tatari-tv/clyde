@@ -208,6 +208,7 @@ fn list_filters_by_repo_since_and_model() {
     // `--repo` predicates on the PERSISTED attribution, not the path, so the row needs one.
     db.upsert_repo(
         UUID_B,
+        None,
         &common::repo::Resolved {
             repo: "scottidler/loopr".into(),
             source: common::repo::RepoSource::KnownPath,

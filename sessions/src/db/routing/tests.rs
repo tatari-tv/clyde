@@ -61,7 +61,7 @@ fn now() -> DateTime<Utc> {
 fn a_conclusive_negative_is_recorded_with_its_outcome_and_time() {
     let db = Db::open_memory().unwrap();
     seed(&db, UUID_A);
-    assert!(db.record_probe(UUID_A, &ProbeOutcome::NoOrigin, now()).unwrap());
+    assert!(db.record_probe(UUID_A, None, &ProbeOutcome::NoOrigin, now()).unwrap());
     assert_eq!(
         db.probe_of(UUID_A).unwrap().as_deref(),
         Some("no-origin@2026-07-31T12:00:00+00:00")
@@ -89,7 +89,7 @@ fn a_transient_git_failure_never_stamps() {
     ] {
         seed(&db, UUID_A);
         assert!(
-            !db.record_probe(UUID_A, &outcome, now()).unwrap(),
+            !db.record_probe(UUID_A, None, &outcome, now()).unwrap(),
             "{} must record nothing",
             outcome.as_str()
         );
@@ -107,7 +107,7 @@ fn a_transient_git_failure_never_stamps() {
 fn not_a_repo_is_conclusive_too() {
     let db = Db::open_memory().unwrap();
     seed(&db, UUID_A);
-    assert!(db.record_probe(UUID_A, &ProbeOutcome::NotARepo, now()).unwrap());
+    assert!(db.record_probe(UUID_A, None, &ProbeOutcome::NotARepo, now()).unwrap());
     assert!(db.probe_of(UUID_A).unwrap().unwrap().starts_with("not-a-repo@"));
 }
 
@@ -118,12 +118,12 @@ fn not_a_repo_is_conclusive_too() {
 fn a_second_conclusive_probe_does_not_rewrite_the_first_stamp() {
     let db = Db::open_memory().unwrap();
     seed(&db, UUID_A);
-    db.record_probe(UUID_A, &ProbeOutcome::NoOrigin, now()).unwrap();
+    db.record_probe(UUID_A, None, &ProbeOutcome::NoOrigin, now()).unwrap();
     let first = db.probe_of(UUID_A).unwrap();
 
     let later = dt("2026-08-05T09:00:00Z");
     assert!(
-        !db.record_probe(UUID_A, &ProbeOutcome::NotARepo, later).unwrap(),
+        !db.record_probe(UUID_A, None, &ProbeOutcome::NotARepo, later).unwrap(),
         "a row that already carries a stamp is not rewritten"
     );
     assert_eq!(db.probe_of(UUID_A).unwrap(), first);
@@ -136,8 +136,8 @@ fn clear_probe_clears_only_the_named_sessions() {
     let db = Db::open_memory().unwrap();
     seed(&db, UUID_A);
     seed(&db, UUID_B);
-    db.record_probe(UUID_A, &ProbeOutcome::NoOrigin, now()).unwrap();
-    db.record_probe(UUID_B, &ProbeOutcome::NoOrigin, now()).unwrap();
+    db.record_probe(UUID_A, None, &ProbeOutcome::NoOrigin, now()).unwrap();
+    db.record_probe(UUID_B, None, &ProbeOutcome::NoOrigin, now()).unwrap();
 
     assert_eq!(db.clear_probe(&[UUID_A.to_string()]).unwrap(), 1);
     assert_eq!(db.probe_of(UUID_A).unwrap(), None);
@@ -153,11 +153,11 @@ fn clear_probe_clears_only_the_named_sessions() {
 fn a_cleared_probe_restamps_on_the_next_conclusive_pass() {
     let db = Db::open_memory().unwrap();
     seed(&db, UUID_A);
-    db.record_probe(UUID_A, &ProbeOutcome::NoOrigin, now()).unwrap();
+    db.record_probe(UUID_A, None, &ProbeOutcome::NoOrigin, now()).unwrap();
     db.clear_probe(&[UUID_A.to_string()]).unwrap();
 
     let later = dt("2026-08-05T09:00:00Z");
-    assert!(db.record_probe(UUID_A, &ProbeOutcome::NoOrigin, later).unwrap());
+    assert!(db.record_probe(UUID_A, None, &ProbeOutcome::NoOrigin, later).unwrap());
     assert_eq!(
         db.probe_of(UUID_A).unwrap().as_deref(),
         Some("no-origin@2026-08-05T09:00:00+00:00")
