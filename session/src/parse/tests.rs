@@ -408,3 +408,29 @@ fn helpers_handle_edges() {
         "a\nb"
     );
 }
+
+/// A transcript line holding an object whose first key is serde_json's private raw-value marker is
+/// an ordinary line: it is counted and its prompt indexed. This is the reindex parse path.
+///
+/// BITES: enable serde_json's `raw_value` feature anywhere in the workspace (feature unification
+/// reaches this crate's `Value`) and the line is dropped, leaving `n_msgs == 1` and the second line
+/// as the first prompt. Measured in the round 2 implementation audit, probe 2.
+#[test]
+fn a_raw_value_marker_key_does_not_drop_the_line() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("-w-repo").join(format!("{UUID_A}.jsonl"));
+    write(
+        &path,
+        &[
+            r#"{"type":"user","cwd":"/w/repo","timestamp":"2026-06-21T10:00:00.000Z","message":{"role":"user","content":"zebraquokka first prompt"},"extra":{"$serde_json::private::RawValue":0}}"#,
+            r#"{"$serde_json::private::RawValue":0,"type":"user","timestamp":"2026-06-21T10:00:01.000Z","message":{"role":"user","content":"top level marker line"}}"#,
+            r#"{"type":"user","timestamp":"2026-06-21T10:00:05.000Z","message":{"role":"user","content":"second line facade"}}"#,
+        ],
+    );
+    let sessions = parse_sessions(&[parent_file(path)]);
+    assert_eq!(sessions.len(), 1);
+    let s = &sessions[0];
+    assert_eq!(s.n_msgs, 3, "every line, including both marker-key lines, is counted");
+    assert_eq!(s.first_prompt.as_deref(), Some("zebraquokka first prompt"));
+    assert!(s.body.contains("top level marker line"));
+}

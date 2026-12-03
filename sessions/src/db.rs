@@ -295,6 +295,9 @@ pub struct EfficiencyWrite<'a> {
 /// A handle to the navigational store. Single-writer by design (a CLI process at a time).
 pub struct Db {
     conn: Connection,
+    /// The on-disk file, `None` in memory. The indexer keys its per-session locks off it
+    /// ([`crate::lock`]); an in-memory store has no other process to exclude.
+    path: Option<std::path::PathBuf>,
 }
 
 impl Db {
@@ -307,6 +310,11 @@ impl Db {
         let conn =
             Connection::open(path).with_context(|| format!("failed to open sessions.db at {}", path.display()))?;
         Self::init(conn, Some(path))
+    }
+
+    /// The on-disk file this store was opened at; `None` for an in-memory store.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// In-memory store for tests.
@@ -333,7 +341,10 @@ impl Db {
             migrate::snapshot_before_v16(&conn, path).context("failed to snapshot the DB before the v16 migration")?;
         }
         migrate::migrate(&conn).context("failed to migrate schema")?;
-        Ok(Self { conn })
+        // Canonical, the same path `crate::lock` keys on, so the indexer and the move agree on the
+        // lock dir whatever alias each was handed.
+        let path = path.map(crate::lock::canonical_db_path).transpose()?;
+        Ok(Self { conn, path })
     }
 
     /// Total session rows (archived included).
@@ -1411,6 +1422,7 @@ mod migrate;
 /// `Db::enrich_summary`, plus schema v12's `scope_version`. Split out for file-size discipline,
 /// mirroring `catalog`/`query`/`repo`/`activity`.
 mod enrich;
+pub(crate) use enrich::{EvidenceRow, evidence_from_row};
 pub use enrich::{RoutingRow, ScopeEvidence};
 
 /// Schema v13's routing state: the conclusive-probe record (`Db::record_probe`, `Db::probe_of`,
@@ -1430,6 +1442,11 @@ pub use activity::{IndexedRow, ParseDerivedWrite, SkipKey};
 /// catalog-backed `common::repo::PathMap` impl. Split out for file-size discipline, mirroring
 /// `catalog`/`query`'s own-concern-per-file shape.
 mod repo;
+
+/// The `clyde session move` catalog commit (`Db::relocate`): one transaction that rewrites a row's
+/// location and REPLACES its repo facts. Split out for file-size discipline.
+mod relocate;
+pub use relocate::{GateEvidence, RelocateRow};
 
 /// The EMPTY policy's fingerprint (schema v14): what a test with no policy of its own records a
 /// decision under and selects candidates with, so the two agree and `scope_policy` stays inert.

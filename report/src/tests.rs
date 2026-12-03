@@ -671,6 +671,7 @@ fn collect_reads_repo_and_provenance_from_the_catalog_for_a_vanished_cwd() {
     );
     db.upsert_repo(
         SID_A,
+        None,
         &common::repo::Resolved {
             repo: "tatari-tv/clyde".to_string(),
             source: common::repo::RepoSource::KnownPath,

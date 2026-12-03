@@ -63,6 +63,7 @@ fn reindex_ingests_then_skips_unchanged() {
     assert_eq!(stats.scanned, 1);
     assert_eq!(stats.upserted, 1);
     assert_eq!(stats.skipped_unchanged, 0);
+    assert_eq!(stats.backfilled, 0, "a fresh insert is not a backfill");
     assert_eq!(db.count().unwrap(), 1);
 
     // Search reaches the indexed record by title and by body-only term.
@@ -486,4 +487,305 @@ fn partition_unchanged_reparses_a_session_whose_subagent_grew() {
     let (fresh, unchanged) = partition_unchanged(parse::group_files(&files), &indexed);
     assert!(unchanged.is_empty());
     assert_eq!(fresh.keys().collect::<Vec<_>>(), vec!["s"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// `destination_facts`: the chain's observation of a cwd, with no writes.
+// ---------------------------------------------------------------------------------------------
+
+fn dest_now() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-12-02T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+/// Seed one session at `cwd` through a real reindex and return the db.
+fn indexed_at(tmp: &Path, cwd: &Path, roots: &[PathBuf]) -> Db {
+    let projects = tmp.join("projects");
+    write(
+        &projects.join("proj").join(format!("{UUID_A}.jsonl")),
+        &[&user_message(cwd, UUID_A, "2026-06-21T10:00:00Z")],
+    );
+    let db = Db::open_memory().unwrap();
+    reindex(&db, &projects, roots).unwrap();
+    db
+}
+
+/// The destination's facts are computed, and NOTHING about the session or the learned-path map
+/// changes: not the probe record, not the host, not the repo, not `repo_paths`.
+///
+/// BITES: call `apply_chain` from `destination_facts` instead of `observe` and the row's repo becomes
+/// `tatari-tv/philo` and `repo_paths` learns the target.
+#[test]
+fn destination_facts_observes_the_target_without_writing() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let roots = vec![base.join("repos")];
+    let source = base.join("plain");
+    fs::create_dir_all(&source).unwrap();
+    let target = base.join("elsewhere").join("philo");
+    git_init(&target);
+    add_origin(&target, "git@github.com:tatari-tv/philo.git");
+    let db = indexed_at(&base, &source, &roots);
+    let before = (
+        db.repo_of(UUID_A).unwrap(),
+        db.probe_of(UUID_A).unwrap(),
+        db.scope_evidence(UUID_A).unwrap(),
+    );
+
+    let facts = destination_facts(&db, UUID_A, &target, &roots, dest_now()).unwrap();
+
+    assert_eq!(
+        facts.probe,
+        ProbeOutcome::Resolved {
+            slug: "tatari-tv/philo".to_string(),
+            host: "github.com".to_string()
+        }
+    );
+    assert_eq!(
+        facts.resolved,
+        Some(Resolved {
+            repo: "tatari-tv/philo".to_string(),
+            source: RepoSource::GitOrigin
+        })
+    );
+    assert_eq!(facts.repo_probe, None, "a resolved origin is not a negative");
+    assert_eq!(facts.repo_host.as_deref(), Some("github.com"));
+    assert_eq!(facts.repo_host_slug.as_deref(), Some("tatari-tv/philo"));
+    assert!(facts.classifiable());
+
+    let after = (
+        db.repo_of(UUID_A).unwrap(),
+        db.probe_of(UUID_A).unwrap(),
+        db.scope_evidence(UUID_A).unwrap(),
+    );
+    assert_eq!(after, before, "destination_facts wrote to the session row");
+    assert_eq!(db.repo_for_path(&target), None, "destination_facts learned a path");
+}
+
+/// The facts are the SAME steps `reindex` persists: a session actually indexed at the target ends
+/// up with the repo, probe token, host and slug the facts predicted. Covers a conclusive negative
+/// (a git repo with no origin, under a root, so rule 4 guesses) and a git origin.
+///
+/// BITES: drop the `is_conclusive_negative` guard in `from_observation` and the no-origin case
+/// predicts a stamp for `Resolved`, or stamp nothing and the no-origin case disagrees with reindex.
+#[test]
+fn destination_facts_matches_what_reindex_persists() {
+    for (owner, origin) in [
+        ("tatari-tv", None),
+        ("scottidler", Some("git@github.com:scottidler/loopr.git")),
+    ] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let roots = vec![base.join("repos")];
+        let target = base.join("repos").join(owner).join("thing");
+        git_init(&target);
+        if let Some(url) = origin {
+            add_origin(&target, url);
+        }
+        let probe_db = indexed_at(&base, &base, &roots);
+        let facts = destination_facts(&probe_db, UUID_A, &target, &roots, dest_now()).unwrap();
+
+        let fresh = tempfile::TempDir::new().unwrap();
+        let db = indexed_at(fresh.path(), &target, &roots);
+        let attribution = db.repo_of(UUID_A).unwrap().unwrap();
+        assert_eq!(
+            attribution.repo.as_deref(),
+            facts.resolved.as_ref().map(|r| r.repo.as_str()),
+            "{owner}"
+        );
+        assert_eq!(
+            attribution.source.as_deref(),
+            facts.resolved.as_ref().map(|r| r.source.as_str()),
+            "{owner}"
+        );
+        let stored = db.probe_of(UUID_A).unwrap();
+        assert_eq!(
+            stored.as_deref().and_then(ProbeOutcome::from_stamp),
+            facts.repo_probe.as_deref().and_then(ProbeOutcome::from_stamp),
+            "{owner}: probe token"
+        );
+        assert_eq!(stored.is_some(), facts.repo_probe.is_some(), "{owner}");
+        let evidence = db.scope_evidence(UUID_A).unwrap();
+        assert_eq!(evidence.repo_host, facts.repo_host, "{owner}");
+        assert_eq!(evidence.repo_host_slug, facts.repo_host_slug, "{owner}");
+    }
+}
+
+/// A target git cannot answer about is not classifiable: a vanished dir probes `Indeterminate`.
+#[test]
+fn destination_facts_for_a_missing_dir_is_not_classifiable() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let roots = vec![base.join("repos")];
+    let db = indexed_at(&base, &base, &roots);
+    let facts = destination_facts(&db, UUID_A, &base.join("gone"), &roots, dest_now()).unwrap();
+    assert_eq!(facts.probe, ProbeOutcome::Indeterminate);
+    assert_eq!(
+        facts.repo_probe, None,
+        "an indeterminate probe is never a recorded negative"
+    );
+    assert!(!facts.classifiable());
+}
+
+/// An origin git reports but nobody can parse records the sentinel slug and NO host, so the pairing
+/// refuses Work at the destination.
+#[test]
+fn destination_facts_for_an_unparseable_origin_records_the_sentinel() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let roots = vec![base.join("repos")];
+    let target = base.join("local-origin");
+    git_init(&target);
+    add_origin(&target, "/srv/git/some-local-path");
+    let db = indexed_at(&base, &base, &roots);
+    let facts = destination_facts(&db, UUID_A, &target, &roots, dest_now()).unwrap();
+    assert_eq!(facts.probe, ProbeOutcome::UnparseableOrigin);
+    assert_eq!(
+        facts.repo_host_slug.as_deref(),
+        Some(common::repo::UNPARSEABLE_ORIGIN_SLUG)
+    );
+    assert_eq!(facts.repo_host, None);
+    assert!(facts.classifiable());
+}
+
+/// Point `UUID_A`'s row at `new_cwd` the way a committed `clyde session move` does: a path-guess
+/// repo (rank 3) and no probe stamp, host or slug.
+fn simulate_move(db: &Db, new_cwd: &Path) {
+    let rec = db.get(UUID_A).unwrap().unwrap();
+    db.relocate(
+        UUID_A,
+        rec.transcript_path.to_str().unwrap(),
+        None,
+        &crate::RelocateRow {
+            cwd: new_cwd.to_string_lossy().into_owned(),
+            project_dir: "/moved".to_string(),
+            transcript_path: format!("/moved/{UUID_A}.jsonl"),
+            facts: DestFacts {
+                probe: ProbeOutcome::NotARepo,
+                resolved: Some(Resolved {
+                    repo: "scottidler/moved".to_string(),
+                    source: RepoSource::PathGuess,
+                }),
+                repo_probe: None,
+                repo_host: None,
+                repo_host_slug: None,
+            },
+        },
+    )
+    .unwrap();
+}
+
+/// The session's repo and routing columns, plus its rank.
+fn repo_state(db: &Db) -> (Option<crate::GateEvidence>, Option<i64>) {
+    (
+        db.gate_evidence(UUID_A).unwrap(),
+        db.repo_of(UUID_A).unwrap().map(|r| r.rank),
+    )
+}
+
+/// Every repo-chain write is held to the cwd the chain observed. A move committed after the
+/// reindex read the row: the chain then probes the OLD cwd, and none of its facts may land on the
+/// moved row. With the stale cwd, `record_probe`, `record_repo_host`, `record_unparseable_origin`
+/// and `upsert_repo` all write nothing; with the current cwd they write as before.
+///
+/// BITES: drop `cwd IS ?5` from `upsert_repo` and the stale rank-0 git origin overwrites the moved
+/// row's path guess.
+#[test]
+fn repo_chain_writes_skip_a_row_whose_cwd_moved() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let projects = tmp.path().join("projects");
+    let old_cwd = tmp.path().join("elsewhere/old");
+    let new_cwd = tmp.path().join("moved/here");
+    write(
+        &projects.join("-elsewhere-old").join(format!("{UUID_A}.jsonl")),
+        &[&user_message(&old_cwd, UUID_A, "2026-06-21T10:00:00Z")],
+    );
+    let db = Db::open_memory().unwrap();
+    reindex(&db, &projects, &[tmp.path().join("repos")]).unwrap();
+    simulate_move(&db, &new_cwd);
+    let moved = repo_state(&db);
+    let stale = old_cwd.to_string_lossy().into_owned();
+    let stale = Some(stale.as_str());
+
+    let origin = Resolved {
+        repo: "tatari-tv/philo".to_string(),
+        source: RepoSource::GitOrigin,
+    };
+    db.record_probe(UUID_A, stale, &ProbeOutcome::NotARepo, Utc::now())
+        .unwrap();
+    db.record_repo_host(UUID_A, stale, "github.com", "tatari-tv/philo")
+        .unwrap();
+    db.record_unparseable_origin(UUID_A, stale).unwrap();
+    db.upsert_repo(UUID_A, stale, &origin).unwrap();
+    assert_eq!(
+        repo_state(&db),
+        moved,
+        "no write keyed on the old cwd may touch the moved row"
+    );
+
+    // The current cwd still writes: normal resolution is unchanged.
+    let current = new_cwd.to_string_lossy().into_owned();
+    db.upsert_repo(UUID_A, Some(&current), &origin).unwrap();
+    assert_eq!(
+        db.repo_of(UUID_A).unwrap().unwrap().repo.as_deref(),
+        Some("tatari-tv/philo")
+    );
+}
+
+/// The wiring: `apply_chain` over a git checkout at the OLD cwd, run after the move committed,
+/// leaves the moved row as the move wrote it.
+#[test]
+fn apply_chain_on_a_stale_cwd_leaves_the_moved_row_alone() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let projects = tmp.path().join("projects");
+    let old_cwd = tmp.path().join("elsewhere/philo");
+    git_init(&old_cwd);
+    add_origin(&old_cwd, "git@github.com:tatari-tv/philo.git");
+    write(
+        &projects.join("-elsewhere-philo").join(format!("{UUID_A}.jsonl")),
+        &[&user_message(&old_cwd, UUID_A, "2026-06-21T10:00:00Z")],
+    );
+    let roots = vec![tmp.path().join("repos")];
+    let db = Db::open_memory().unwrap();
+    reindex(&db, &projects, &roots).unwrap();
+    assert_eq!(
+        db.repo_of(UUID_A).unwrap().unwrap().repo.as_deref(),
+        Some("tatari-tv/philo"),
+        "control: the chain resolves the checkout before the move"
+    );
+    simulate_move(&db, &tmp.path().join("moved/here"));
+    let moved = repo_state(&db);
+
+    apply_chain(&db, &mut Resolver::new(), UUID_A, &old_cwd, &BTreeMap::new(), &roots).unwrap();
+    assert_eq!(repo_state(&db), moved);
+}
+
+/// Each upsert outcome lands in its own counter, and a backfill in neither.
+///
+/// BITES: count `SkippedUnchanged` down, or into `upserted`, and the totals differ.
+#[test]
+fn tally_counts_each_upsert_outcome_once() {
+    let mut stats = ReindexStats {
+        upserted: 2,
+        skipped_unchanged: 3,
+        ..Default::default()
+    };
+    for upsert in [
+        Upsert::Inserted,
+        Upsert::Updated,
+        Upsert::SkippedUnchanged,
+        Upsert::SkippedUnchanged,
+        Upsert::Backfilled,
+    ] {
+        tally(&mut stats, &upsert);
+    }
+    assert_eq!(
+        stats,
+        ReindexStats {
+            upserted: 4,
+            skipped_unchanged: 5,
+            ..Default::default()
+        }
+    );
 }

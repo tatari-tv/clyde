@@ -14,7 +14,9 @@
 pub mod model;
 pub mod parse;
 pub mod paths;
+pub mod project;
 pub mod redact;
+pub mod relocate;
 pub mod scan;
 pub mod scope;
 pub mod stage;

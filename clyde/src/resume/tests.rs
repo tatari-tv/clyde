@@ -288,13 +288,13 @@ fn resolution_from_id_zero_or_many_matches_fall_through_to_search() {
 
 #[test]
 fn resolution_from_search_zero_hits_is_no_match() {
-    let r = resolution_from_search(results(&[], None, false), "qqxz");
+    let r = resolution_from_search(results(&[], None, false), "qqxz", AutoPick::IdOrText);
     assert!(matches!(r, Resolution::NoMatch), "{r:?}");
 }
 
 #[test]
 fn resolution_from_search_single_and_hit_resumes_with_announce() {
-    let r = resolution_from_search(results(&[FULL_ID], None, false), "marquee");
+    let r = resolution_from_search(results(&[FULL_ID], None, false), "marquee", AutoPick::IdOrText);
     assert!(
         matches!(r, Resolution::One { ref id, announce: true } if id == FULL_ID),
         "{r:?}"
@@ -303,7 +303,11 @@ fn resolution_from_search_single_and_hit_resumes_with_announce() {
 
 #[test]
 fn resolution_from_search_single_or_fallback_hit_goes_to_picker() {
-    let r = resolution_from_search(results(&[FULL_ID], Some(Fallback::Or), false), "marquee qqxz");
+    let r = resolution_from_search(
+        results(&[FULL_ID], Some(Fallback::Or), false),
+        "marquee qqxz",
+        AutoPick::IdOrText,
+    );
     match r {
         Resolution::Pick { results, header } => {
             assert_eq!(results.count, 1);
@@ -315,10 +319,26 @@ fn resolution_from_search_single_or_fallback_hit_goes_to_picker() {
 
 #[test]
 fn resolution_from_search_single_truncated_hit_goes_to_picker() {
-    let r = resolution_from_search(results(&[FULL_ID], None, true), "review");
+    let r = resolution_from_search(results(&[FULL_ID], None, true), "review", AutoPick::IdOrText);
     match r {
         Resolution::Pick { header, .. } => {
             assert_eq!(header, "showing the first 1 matches (truncated); refine the query");
+        }
+        other => panic!("expected Pick, got {other:?}"),
+    }
+}
+
+/// `move` never auto-picks by body text: a single untruncated AND hit, which `resume` would select,
+/// goes to the picker.
+///
+/// BITES: drop the `AutoPick::IdOrText` condition and this reads `One`.
+#[test]
+fn resolution_from_search_single_hit_goes_to_picker_when_text_may_not_auto_pick() {
+    let r = resolution_from_search(results(&[FULL_ID], None, false), "marquee", AutoPick::IdOnly);
+    match r {
+        Resolution::Pick { results, header } => {
+            assert_eq!(results.count, 1);
+            assert_eq!(header, r#"1 session matches "marquee""#);
         }
         other => panic!("expected Pick, got {other:?}"),
     }
@@ -331,7 +351,7 @@ fn resolution_from_search_several_hits_go_to_picker_with_full_results() {
         "d18ded3d-0000-0000-0000-000000000000",
         FULL_ID,
     ];
-    let r = resolution_from_search(results(&ids, None, false), "marquee security audit");
+    let r = resolution_from_search(results(&ids, None, false), "marquee security audit", AutoPick::IdOrText);
     match r {
         Resolution::Pick { results, header } => {
             assert_eq!(results.count, 3);

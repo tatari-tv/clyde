@@ -10,6 +10,7 @@ mod bootstrap;
 mod cli;
 mod doctor;
 mod projects;
+mod relocate;
 mod resume;
 
 use std::io::IsTerminal;
@@ -313,6 +314,7 @@ fn run(cli: Cli) -> Result<()> {
                     let tz = load_date_tz()?;
                     cmd_enrich(&db, args, tz)
                 }
+                SessionsCommand::Move(args) => relocate::cmd_move(&db, &db_path, args),
                 SessionsCommand::Scope(args) => cmd_scope(&db, args),
                 SessionsCommand::Doctor => cmd_doctor(&db),
                 // Unreachable: the outer arm above peels `Resume` off before this shared `Db` block.
@@ -1067,11 +1069,12 @@ fn print_reindex(reindex: &ReindexStats, stage: &StageStats, eff: &efficiency::P
         // Reporting it separately is what makes a one-time v11 backfill run legible instead of looking
         // like a mass content change.
         println!(
-            "{} scanned {}, upserted {}, skipped {}, backfilled {}, archived {}",
+            "{} scanned {}, upserted {}, skipped {}, locked {}, backfilled {}, archived {}",
             "✓".green(),
             reindex.scanned,
             reindex.upserted,
             reindex.skipped_unchanged,
+            reindex.skipped_locked,
             reindex.backfilled,
             reindex.archived,
         );
