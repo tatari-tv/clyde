@@ -1069,11 +1069,12 @@ fn print_reindex(reindex: &ReindexStats, stage: &StageStats, eff: &efficiency::P
         // Reporting it separately is what makes a one-time v11 backfill run legible instead of looking
         // like a mass content change.
         println!(
-            "{} scanned {}, upserted {}, skipped {}, backfilled {}, archived {}",
+            "{} scanned {}, upserted {}, skipped {}, locked {}, backfilled {}, archived {}",
             "✓".green(),
             reindex.scanned,
             reindex.upserted,
             reindex.skipped_unchanged,
+            reindex.skipped_locked,
             reindex.backfilled,
             reindex.archived,
         );

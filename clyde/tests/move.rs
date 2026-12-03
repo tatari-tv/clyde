@@ -611,7 +611,7 @@ fn concurrent_move_of_the_same_session_refuses_and_changes_nothing() {
 
     let out = fx.mv(&[SID_ALPHA], &dst);
     assert!(
-        stderr(&out).contains(&format!("another move of {SID_ALPHA} is running")),
+        stderr(&out).contains(&format!("another move or a reindex of {SID_ALPHA} is running")),
         "{out:?}"
     );
     assert_refused_unchanged(&fx, &out, SID_ALPHA, &fx.project_dir(&src), &before);

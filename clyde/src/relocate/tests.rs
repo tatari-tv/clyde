@@ -215,19 +215,25 @@ fn copy_staged_treats_a_missing_subagents_dir_as_absent() {
 ///
 /// BITES: always roll back and this returns `Rollback`, deleting the file the catalog names.
 #[test]
-fn commit_failure_keeps_both_when_the_row_names_the_destination() {
+fn pre_commit_failure_keeps_both_when_the_row_names_the_destination() {
     let now = record("/w/new", "/p/-w-new", DEST);
-    assert_eq!(commit_failure_step(Some(&now), DEST), CommitFailure::KeepBoth);
+    assert_eq!(pre_commit_failure_step(Some(&now), DEST), PreCommitFailure::KeepBoth);
 }
 
 /// The row still names the source, or a third transcript, or is gone: roll back as before.
 #[test]
-fn commit_failure_rolls_back_otherwise() {
+fn pre_commit_failure_rolls_back_otherwise() {
     let at_source = record("/w/old", "/p/-w-old", SOURCE);
-    assert_eq!(commit_failure_step(Some(&at_source), DEST), CommitFailure::Rollback);
+    assert_eq!(
+        pre_commit_failure_step(Some(&at_source), DEST),
+        PreCommitFailure::Rollback
+    );
     let elsewhere = record("/w/third", "/p/-w-third", ELSEWHERE);
-    assert_eq!(commit_failure_step(Some(&elsewhere), DEST), CommitFailure::Rollback);
-    assert_eq!(commit_failure_step(None, DEST), CommitFailure::Rollback);
+    assert_eq!(
+        pre_commit_failure_step(Some(&elsewhere), DEST),
+        PreCommitFailure::Rollback
+    );
+    assert_eq!(pre_commit_failure_step(None, DEST), PreCommitFailure::Rollback);
 }
 
 /// Answers no alias; these fixtures have no git origins, so it is never asked.
@@ -260,14 +266,9 @@ fn write_evidence(db: &Db, repos: &[(&str, u64)], files_edited: u64) {
     .unwrap();
 }
 
-/// A concurrent `session reindex` rewrites the touch set between preflight's gate and the commit:
-/// the session (settled personal by its cwd anchor) passed the gate into an unanchored dir on a
-/// zero-edit touch set, then the efficiency pass records a unanimous work touch set, which makes the
-/// destination read Work. The re-check must refuse.
-///
-/// BITES: drop `check_scope` from `recheck` and it returns `Ok`.
-#[test]
-fn recheck_reruns_the_scope_gate_on_changed_evidence() {
+/// A session indexed under a personal-anchored cwd (`repos/scottidler/notes`), zero-edit evidence
+/// recorded, and a ready move [`Plan`] to an unanchored dir that the scope gate allows.
+fn gate_fixture() -> (tempfile::TempDir, Db, Plan) {
     let tmp = tempfile::TempDir::new().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let roots = vec![base.join("repos")];
@@ -300,13 +301,26 @@ fn recheck_reruns_the_scope_gate_on_changed_evidence() {
         prior_transcript: relocation.source_transcript().to_string_lossy().into_owned(),
         relocation,
         old_cwd,
-        target: target.clone(),
+        target,
         facts,
         claude_dir,
         staged: None,
         scope_policy: policy,
         work_remote_hosts: vec![],
     };
+    (tmp, db, plan)
+}
+
+/// A concurrent `session reindex` rewrites the touch set between preflight's gate and the commit:
+/// the session (settled personal by its cwd anchor) passed the gate into an unanchored dir on a
+/// zero-edit touch set, then the efficiency pass records a unanimous work touch set, which makes the
+/// destination read Work. The re-check must refuse.
+///
+/// BITES: drop `check_scope` from `recheck` and it returns `Ok`.
+#[test]
+fn recheck_reruns_the_scope_gate_on_changed_evidence() {
+    let (tmp, db, plan) = gate_fixture();
+    let mut hosts = HostPolicy::with_resolver(&[], NoAliases);
     let prepared = prepare(&plan.relocation).unwrap();
     recheck(&db, &prepared, &plan, &mut hosts).unwrap();
 
@@ -315,4 +329,61 @@ fn recheck_reruns_the_scope_gate_on_changed_evidence() {
     assert!(err.contains("scope evidence changed"), "{err}");
     assert!(err.contains("cross-scope"), "{err}");
     prepared.abort().unwrap();
+    drop(tmp);
+}
+
+/// Make the re-check fail: a registry entry naming the session with this test's own (live) pid.
+fn mark_live(plan: &Plan) {
+    let entry = serde_json::json!({"pid": std::process::id(), "sessionId": GATE_SID});
+    fs::write(plan.claude_dir.join("sessions").join("1.json"), entry.to_string()).unwrap();
+}
+
+/// The re-check fails after a reindex already pointed the catalog at the prepared copy: the
+/// rollback must not delete the file the row names. Both copies stay and the error says so.
+///
+/// BITES: send the re-check failure straight to `rollback` (bypassing `abandon`) and the
+/// destination the catalog names is deleted.
+#[test]
+fn recheck_failure_keeps_the_destination_when_the_row_names_it() {
+    let (tmp, db, plan) = gate_fixture();
+    let dest = plan.relocation.dest_transcript();
+    let source = plan.relocation.source_transcript();
+    db.relocate(
+        GATE_SID,
+        &plan.prior_transcript,
+        None,
+        &RelocateRow {
+            cwd: plan.target.to_string_lossy().into_owned(),
+            project_dir: plan.relocation.dest_dir().to_string_lossy().into_owned(),
+            transcript_path: dest.to_string_lossy().into_owned(),
+            facts: plan.facts.clone(),
+        },
+    )
+    .unwrap();
+    mark_live(&plan);
+
+    let err = format!("{:#}", execute(&db, plan).unwrap_err());
+    assert!(err.contains("session is live"), "{err}");
+    assert!(err.contains("both copies were kept"), "{err}");
+    assert!(err.contains(&dest.display().to_string()), "{err}");
+    assert!(err.contains(&source.display().to_string()), "{err}");
+    assert!(dest.is_file(), "the destination the catalog names must survive");
+    assert!(source.is_file());
+    drop(tmp);
+}
+
+/// The ordinary re-check failure: the row still names the source, so the prepared copy goes.
+#[test]
+fn recheck_failure_rolls_back_when_the_row_names_the_source() {
+    let (tmp, db, plan) = gate_fixture();
+    let dest = plan.relocation.dest_transcript();
+    let source = plan.relocation.source_transcript();
+    mark_live(&plan);
+
+    let err = format!("{:#}", execute(&db, plan).unwrap_err());
+    assert!(err.contains("session is live"), "{err}");
+    assert!(!err.contains("both copies were kept"), "{err}");
+    assert!(!dest.exists(), "the prepared copy is rolled back");
+    assert!(source.is_file());
+    drop(tmp);
 }

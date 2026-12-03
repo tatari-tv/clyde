@@ -39,6 +39,9 @@ use crate::model::ReindexStats;
 /// post-efficiency [`resolve_repos`] pass (the write is upgrade-only), so it is skipped there.
 const FILES_TOUCHED_RANK: i64 = RepoSource::FilesTouched.rank();
 
+/// Sessions locked, parsed and written together: bounds the lock fds one chunk holds open.
+const LOCK_CHUNK: usize = 256;
+
 /// Run a full incremental reindex against `projects_dir`, writing into `db`. `roots` are the
 /// configured clone roots rule 4 (`common::repo::from_path_guess`) matches against -- `clyde.yml`'s
 /// `repo-roots`, default `[<home>/repos]`.
@@ -51,47 +54,77 @@ pub fn reindex(db: &Db, projects_dir: &Path, roots: &[PathBuf]) -> Result<Reinde
     let files = scan::find_session_files(projects_dir)?;
     let indexed = db.indexed_rows()?;
     let (fresh, unchanged) = partition_unchanged(parse::group_files(&files), &indexed);
-    let sessions = parse::parse_groups(fresh);
     let host = gethostname::gethostname().to_string_lossy().into_owned();
 
     let mut stats = ReindexStats {
-        scanned: sessions.len() + unchanged.len(),
         skipped_unchanged: unchanged.len(),
         ..Default::default()
     };
-
-    // The chain still runs for EVERY session, unchanged ones included, on the same inputs as when
-    // every transcript was parsed: the routing records (`record_probe`, `record_repo_host`) are
-    // refreshed each pass by design. Unchanged sessions take their cwd from the catalog instead of a
-    // re-parse. Visiting in session-id order keeps rule 2's learned-path writes in the order the
-    // single parsed loop produced them.
-    let mut work: BTreeMap<&str, Option<&Path>> = BTreeMap::new();
-    for parsed in &sessions {
-        work.insert(&parsed.session_id, parsed.cwd.as_deref());
-    }
-    for (session_id, cwd) in &unchanged {
-        work.insert(session_id, cwd.as_deref().map(Path::new));
-    }
-    let mut resolver = Resolver::new();
-    resolver.prewarm(work.values().flatten().copied());
 
     // Rows whose transcript is byte-identical but whose parse-derived columns are stale. Collected
     // here and written in ONE trigger-suppressed batch after the loop (`Db::set_parse_derived_many`), never
     // per row: a per-row trigger sandwich would do one DROP/CREATE pair per session and, on a crash
     // between the two, leave the revision trigger permanently dropped. See that method's doc.
     let mut pending_parse_derived: Vec<crate::db::ParseDerivedWrite> = Vec::new();
+    // `(session_id, cwd)` of every session parsed this pass, for the repo chain below.
+    let mut parsed_cwds: Vec<(String, Option<PathBuf>)> = Vec::new();
     let batch = db.begin_batch()?;
-    for parsed in &sessions {
-        match db.upsert_session(parsed, &host)? {
-            Upsert::Inserted | Upsert::Updated => stats.upserted += 1,
-            Upsert::SkippedUnchanged => stats.skipped_unchanged += 1,
-            Upsert::Backfilled => pending_parse_derived.push(crate::db::ParseDerivedWrite {
-                session_id: parsed.session_id.clone(),
-                activity_at: parsed.activity_at,
-                title: parsed.title(),
-            }),
+    // Each re-parsed session is parsed and written under its per-session lock (`crate::lock`), so a
+    // running `clyde session move` (which holds it from before it reads the row until after verify)
+    // is never raced: its session is skipped this pass and a later reindex picks it up. Chunked so a
+    // first index of thousands of sessions holds a bounded number of lock fds, while each chunk
+    // still parses across cores. A lock drops after its session's upsert, before the batch commits;
+    // that is safe because from the first upsert this transaction holds SQLite's write lock until
+    // commit, so a move that starts in between cannot commit, and reads only the old row.
+    let groups: Vec<_> = fresh.into_iter().collect();
+    for chunk in groups.chunks(LOCK_CHUNK) {
+        let mut locks = Vec::new();
+        let mut lockable = SessionGroups::new();
+        for (session_id, group) in chunk {
+            // An in-memory store has no other process to exclude.
+            if let Some(db_path) = db.path() {
+                match crate::lock::try_lock(db_path, session_id)? {
+                    Some(lock) => locks.push(lock),
+                    None => {
+                        info!("index::reindex: session_id={session_id} is locked by a move, skipping this pass");
+                        stats.skipped_locked += 1;
+                        continue;
+                    }
+                }
+            }
+            lockable.insert(session_id.clone(), group.clone());
         }
+        for parsed in parse::parse_groups(lockable) {
+            match db.upsert_session(&parsed, &host)? {
+                Upsert::Inserted | Upsert::Updated => stats.upserted += 1,
+                Upsert::SkippedUnchanged => stats.skipped_unchanged += 1,
+                Upsert::Backfilled => pending_parse_derived.push(crate::db::ParseDerivedWrite {
+                    session_id: parsed.session_id.clone(),
+                    activity_at: parsed.activity_at,
+                    title: parsed.title(),
+                }),
+            }
+            parsed_cwds.push((parsed.session_id, parsed.cwd));
+        }
+        drop(locks);
     }
+    stats.scanned = parsed_cwds.len() + unchanged.len() + stats.skipped_locked;
+
+    // The chain still runs for EVERY session, unchanged ones included, on the same inputs as when
+    // every transcript was parsed: the routing records (`record_probe`, `record_repo_host`) are
+    // refreshed each pass by design. Unchanged sessions take their cwd from the catalog instead of a
+    // re-parse. A session skipped for its lock is left out: its row belongs to the running move.
+    // Visiting in session-id order keeps rule 2's learned-path writes in the order the single parsed
+    // loop produced them.
+    let mut work: BTreeMap<&str, Option<&Path>> = BTreeMap::new();
+    for (session_id, cwd) in &parsed_cwds {
+        work.insert(session_id, cwd.as_deref());
+    }
+    for (session_id, cwd) in &unchanged {
+        work.insert(session_id, cwd.as_deref().map(Path::new));
+    }
+    let mut resolver = Resolver::new();
+    resolver.prewarm(work.values().flatten().copied());
     for (session_id, cwd) in &work {
         if let Some(cwd) = cwd {
             // Rule 3's input comes from the PERSISTED `outcome_json` (empty for a session the
@@ -104,8 +137,8 @@ pub fn reindex(db: &Db, projects_dir: &Path, roots: &[PathBuf]) -> Result<Reinde
     stats.backfilled = db.set_parse_derived_many(&pending_parse_derived)?;
     stats.archived = db.reconcile_archived()?;
     info!(
-        "index::reindex: scanned={} upserted={} skipped={} backfilled={} archived={}",
-        stats.scanned, stats.upserted, stats.skipped_unchanged, stats.backfilled, stats.archived
+        "index::reindex: scanned={} upserted={} skipped={} locked={} backfilled={} archived={}",
+        stats.scanned, stats.upserted, stats.skipped_unchanged, stats.skipped_locked, stats.backfilled, stats.archived
     );
     Ok(stats)
 }

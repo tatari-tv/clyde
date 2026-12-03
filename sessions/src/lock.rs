@@ -1,0 +1,72 @@
+//! The per-session lock that keeps `clyde session move` and the indexer apart: an exclusive,
+//! non-blocking `flock` on `<db dir>/move-locks/<id>.lock`.
+//!
+//! The move holds it from before it reads the row until after verify. `reindex` takes it around
+//! each session it re-parses and writes, and skips a session whose lock is held. So no reindex can
+//! parse a move's prepared destination or write a row while the move is deciding what that row
+//! says, and two moves of one session cannot interleave.
+//!
+//! The lock file is never removed: unlinking a flocked path lets a third process lock a fresh inode
+//! while the second still holds the old one. One empty file per session ever locked is the cost.
+
+use std::fs::{self, File};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+
+use eyre::{Context, Result, bail};
+use log::debug;
+
+/// The lock dir, beside the catalog.
+const LOCK_DIR: &str = "move-locks";
+
+/// Held for the life of the value; the kernel drops the lock when the file closes.
+#[derive(Debug)]
+pub struct SessionLock {
+    _file: File,
+}
+
+/// `<db dir>/move-locks/<id>.lock`.
+pub fn lock_path(db_path: &Path, session_id: &str) -> Result<PathBuf> {
+    if session_id.is_empty() || session_id == "." || session_id == ".." || session_id.contains(['/', '\0']) {
+        bail!("invalid session id for a session lock: {session_id:?}");
+    }
+    let dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(dir.join(LOCK_DIR).join(format!("{session_id}.lock")))
+}
+
+/// Take the lock for `session_id` without waiting: `None` when another process holds it.
+pub fn try_lock(db_path: &Path, session_id: &str) -> Result<Option<SessionLock>> {
+    let path = lock_path(db_path, session_id)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("failed to open the session lock {}", path.display()))?;
+    // SAFETY: the fd is owned by `file`, open for the duration of the call.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            debug!("lock::try_lock: held elsewhere path={}", path.display());
+            return Ok(None);
+        }
+        return Err(err).with_context(|| format!("failed to lock {}", path.display()));
+    }
+    Ok(Some(SessionLock { _file: file }))
+}
+
+/// Take the move's lock for `session_id`, or refuse when a move or a reindex holds it.
+pub fn lock_for_move(db_path: &Path, session_id: &str) -> Result<SessionLock> {
+    debug!("lock::lock_for_move: session_id={session_id}");
+    match try_lock(db_path, session_id)? {
+        Some(lock) => Ok(lock),
+        None => Err(eyre::eyre!("another move or a reindex of {session_id} is running")),
+    }
+}

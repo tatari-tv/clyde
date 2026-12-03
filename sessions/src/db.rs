@@ -295,6 +295,9 @@ pub struct EfficiencyWrite<'a> {
 /// A handle to the navigational store. Single-writer by design (a CLI process at a time).
 pub struct Db {
     conn: Connection,
+    /// The on-disk file, `None` in memory. The indexer keys its per-session locks off it
+    /// ([`crate::lock`]); an in-memory store has no other process to exclude.
+    path: Option<std::path::PathBuf>,
 }
 
 impl Db {
@@ -307,6 +310,11 @@ impl Db {
         let conn =
             Connection::open(path).with_context(|| format!("failed to open sessions.db at {}", path.display()))?;
         Self::init(conn, Some(path))
+    }
+
+    /// The on-disk file this store was opened at; `None` for an in-memory store.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// In-memory store for tests.
@@ -333,7 +341,10 @@ impl Db {
             migrate::snapshot_before_v16(&conn, path).context("failed to snapshot the DB before the v16 migration")?;
         }
         migrate::migrate(&conn).context("failed to migrate schema")?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            path: path.map(Path::to_path_buf),
+        })
     }
 
     /// Total session rows (archived included).

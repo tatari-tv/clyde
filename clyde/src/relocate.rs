@@ -8,7 +8,6 @@
 //! `docs/plan/2026-12-02-clyde-session-move.md`.
 
 mod live;
-mod lock;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,7 +81,7 @@ pub(crate) fn cmd_move(db: &Db, db_path: &Path, args: MoveArgs) -> Result<()> {
         bail!("cancelled");
     };
     // Held until this function returns: preflight, commit, finish, staged refresh, verify.
-    let _guard = lock::acquire(db_path, &id)?;
+    let _guard = sessions::lock::lock_for_move(db_path, &id)?;
     let rec = db
         .get(&id)?
         .ok_or_else(|| eyre::eyre!("session {id} resolved but not found in the catalog"))?;
@@ -253,7 +252,7 @@ fn execute(db: &Db, plan: Plan) -> Result<()> {
 
     let evidence = match recheck(db, &prepared, &plan, &mut HostPolicy::new(&plan.work_remote_hosts)) {
         Ok(evidence) => evidence,
-        Err(e) => return Err(rollback(prepared, e)),
+        Err(e) => return Err(abandon(db, prepared, &plan, e)),
     };
 
     let row = RelocateRow {
@@ -265,31 +264,7 @@ fn execute(db: &Db, plan: Plan) -> Result<()> {
     // The compare-and-swap covers the transcript AND every gate input, atomically: a reindex or an
     // override landing after the re-check fails the commit instead of slipping past the gate.
     if let Err(e) = db.relocate(&id, &plan.prior_transcript, Some(&evidence), &row) {
-        let now = match db.get(&id) {
-            Ok(now) => now,
-            Err(read_err) => {
-                warn(&format!(
-                    "could not re-read the catalog row after the failed commit: {read_err:#}"
-                ));
-                None
-            }
-        };
-        return Err(match commit_failure_step(now.as_ref(), &row.transcript_path) {
-            CommitFailure::Rollback => rollback(prepared, e.wrap_err("catalog commit failed")),
-            CommitFailure::KeepBoth => {
-                let source = plan.relocation.source_transcript();
-                let dest = plan.relocation.dest_transcript();
-                // `prepared` is deliberately not aborted: the catalog references the destination
-                // copy, so deleting it would leave the row dangling.
-                e.wrap_err(format!(
-                    "catalog commit failed, but a concurrent reindex already pointed the catalog at the \
-                     prepared copy, so both copies were kept: {} and {}. The catalog points at {}",
-                    source.display(),
-                    dest.display(),
-                    dest.display()
-                ))
-            }
-        });
+        return Err(abandon(db, prepared, &plan, e.wrap_err("catalog commit failed")));
     }
 
     // Past the commit: the catalog points at the target. Everything below warns.
@@ -440,23 +415,57 @@ fn overwrite(src: &Path, dst: &Path) -> Result<()> {
     common::atomic::write_atomic(dst, &bytes)
 }
 
-/// What to do with the prepared copies when the commit's compare-and-swap missed.
+/// Every failure after `prepare` and before the commit lands here: re-read the row, and remove the
+/// prepared copies unless the catalog already names them ([`pre_commit_failure_step`]).
+///
+/// The per-session lock keeps a reindex from indexing the prepared copy while the move runs, so
+/// `KeepBoth` should not happen; this is the defense in depth, on the re-check path and the commit
+/// path alike.
+fn abandon(db: &Db, prepared: Prepared, plan: &Plan, cause: eyre::Report) -> eyre::Report {
+    let id = plan.relocation.session_id();
+    let now = match db.get(id) {
+        Ok(now) => now,
+        Err(read_err) => {
+            warn(&format!(
+                "could not re-read the catalog row before rolling back: {read_err:#}"
+            ));
+            None
+        }
+    };
+    let dest = plan.relocation.dest_transcript();
+    match pre_commit_failure_step(now.as_ref(), &dest.to_string_lossy()) {
+        PreCommitFailure::Rollback => rollback(prepared, cause),
+        PreCommitFailure::KeepBoth => {
+            // `prepared` is deliberately not aborted: the catalog references the destination
+            // copy, so deleting it would leave the row dangling.
+            let source = plan.relocation.source_transcript();
+            cause.wrap_err(format!(
+                "the move failed before its commit, but the catalog already points at the prepared copy, \
+                 so both copies were kept: {} and {}. The catalog points at {}",
+                source.display(),
+                dest.display(),
+                dest.display()
+            ))
+        }
+    }
+}
+
+/// What to do with the prepared copies when the move fails before its commit.
 #[derive(Debug, PartialEq, Eq)]
-enum CommitFailure {
-    /// The row does not name the destination: remove the prepared copies as for any pre-commit
-    /// failure.
+enum PreCommitFailure {
+    /// The row does not name the destination: remove the prepared copies.
     Rollback,
-    /// A concurrent reindex indexed the prepared copy and the row already names it: deleting it
-    /// would leave the catalog pointing at nothing, so both copies stay.
+    /// The row already names the prepared copy (a reindex indexed it): deleting it would leave the
+    /// catalog pointing at nothing, so both copies stay.
     KeepBoth,
 }
 
-/// The decision after a failed commit, pure: only a row that now names this move's destination
-/// transcript keeps the prepared copies. An absent or unreadable row rolls back.
-fn commit_failure_step(now: Option<&SessionRecord>, dest_transcript: &str) -> CommitFailure {
+/// The decision after a pre-commit failure, pure: only a row that now names this move's
+/// destination transcript keeps the prepared copies. An absent or unreadable row rolls back.
+fn pre_commit_failure_step(now: Option<&SessionRecord>, dest_transcript: &str) -> PreCommitFailure {
     match now {
-        Some(now) if now.transcript_path.to_string_lossy() == dest_transcript => CommitFailure::KeepBoth,
-        _ => CommitFailure::Rollback,
+        Some(now) if now.transcript_path.to_string_lossy() == dest_transcript => PreCommitFailure::KeepBoth,
+        _ => PreCommitFailure::Rollback,
     }
 }
 

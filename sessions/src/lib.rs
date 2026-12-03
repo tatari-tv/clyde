@@ -14,6 +14,7 @@ pub mod enrich;
 pub mod export;
 pub mod index;
 pub mod llm;
+pub mod lock;
 pub mod mcp;
 pub mod model;
 pub mod relocate;

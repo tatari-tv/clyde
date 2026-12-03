@@ -58,8 +58,9 @@ What does not move:
 Every preflight refusal is read-only: it happens before the move changes anything and exits 1.
 (The lazy reindex every `clyde session` command runs still happens first and may refresh the
 catalog from disk; `--no-reindex` skips it.) Refusals include: `--to` is not an
-existing directory; `CLAUDE_CODE_PROJECT_DIR_NAME` is set; another move of the same session is
-running; the session is live (a `<claude-dir>/sessions/<pid>.json` names it); a transcript or a
+existing directory; `CLAUDE_CODE_PROJECT_DIR_NAME` is set; another move or a reindex of the same
+session is running (a reindex skips a session while its move runs, and a later reindex picks it
+up); the session is live (a `<claude-dir>/sessions/<pid>.json` names it); a transcript or a
 registry entry is not a regular file; the session has no live transcript or no recorded
 `cwd`; the destination project dir already holds that session id; the target's encoded name
 collides with the source's for a different directory; the source and destination scopes differ;
@@ -74,9 +75,9 @@ Exit codes:
 - `1`, failure after preparation started (writing the copies, the pre-commit re-check, or the
   catalog commit): the prepared destination copies are rolled back and the source is untouched.
   If the rollback cannot remove everything, stderr names each path left at the destination.
-- `1`, the catalog commit failed but a concurrent reindex had already pointed the catalog at the
-  prepared copy: both copies are kept, stderr names both paths and says the catalog points at the
-  destination.
+- `1`, the move failed before its commit but the catalog already points at the prepared copy:
+  both copies are kept, stderr names both paths and says the catalog points at the destination.
+  The per-session lock keeps a reindex away from a running move, so this is a safety net.
 - `1`, the source grew after the commit: both copies are kept and the catalog points at the
   destination.
 - `2`: usage errors (clap).

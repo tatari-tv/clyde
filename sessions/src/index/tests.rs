@@ -647,3 +647,57 @@ fn destination_facts_for_an_unparseable_origin_records_the_sentinel() {
     assert_eq!(facts.repo_host, None);
     assert!(facts.classifiable());
 }
+
+/// A session whose per-session lock a move holds is neither parsed nor written this pass, and the
+/// other sessions still index. Once the lock is free, the next pass picks it up.
+///
+/// BITES: drop the `try_lock` in `reindex` and the locked session's row takes the new transcript.
+#[test]
+fn reindex_skips_a_session_whose_move_lock_is_held() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let projects = tmp.path().join("projects");
+    let cwd = tmp.path().join("work");
+    let locked_path = projects.join("-work-a").join(format!("{UUID_A}.jsonl"));
+    let free_path = projects.join("-work-b").join(format!("{UUID_LIVE}.jsonl"));
+    write(&locked_path, &[&user_message(&cwd, UUID_A, "2026-06-21T10:00:00Z")]);
+    write(&free_path, &[&user_message(&cwd, UUID_LIVE, "2026-06-21T10:00:00Z")]);
+    let db_path = tmp.path().join("sessions.db");
+    let db = Db::open_at(&db_path).unwrap();
+    let roots = vec![tmp.path().join("repos")];
+    reindex(&db, &projects, &roots).unwrap();
+    let locked_before = db.get(UUID_A).unwrap().unwrap();
+    let free_before = db.get(UUID_LIVE).unwrap().unwrap();
+
+    // Both transcripts grow; the move holds UUID_A's lock.
+    for (path, id) in [(&locked_path, UUID_A), (&free_path, UUID_LIVE)] {
+        write(
+            path,
+            &[
+                &user_message(&cwd, id, "2026-06-21T10:00:00Z"),
+                &user_message(&cwd, id, "2026-06-21T11:00:00Z"),
+            ],
+        );
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+    }
+    let held = crate::lock::lock_for_move(&db_path, UUID_A).unwrap();
+
+    let stats = reindex(&db, &projects, &roots).unwrap();
+    assert_eq!(stats.skipped_locked, 1, "{stats:?}");
+    assert_eq!(stats.upserted, 1, "the unlocked session still indexes: {stats:?}");
+    assert_eq!(
+        db.get(UUID_A).unwrap().unwrap(),
+        locked_before,
+        "the locked row is untouched"
+    );
+    assert_ne!(db.get(UUID_LIVE).unwrap().unwrap().n_msgs, free_before.n_msgs);
+
+    drop(held);
+    let stats = reindex(&db, &projects, &roots).unwrap();
+    assert_eq!(stats.skipped_locked, 0, "{stats:?}");
+    assert_ne!(db.get(UUID_A).unwrap().unwrap().n_msgs, locked_before.n_msgs);
+}
