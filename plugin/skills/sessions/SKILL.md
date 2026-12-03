@@ -69,6 +69,14 @@ the terminal. Find the id with `search` or `sessions_search`, then act on it.
 These are two different jobs. Never route a "read this session" request through
 `resume`.
 
+## `move` is CLI-only
+
+`clyde session move <id> --to <dir>` relocates a session to another project
+directory. It is a mutating verb, so it exists only on the CLI: the MCP server
+stays read-only and has no move tool. Run it only on an explicit request to
+move a session. Every refusal (live session, occupied destination, cross
+work/personal scope) exits 1 with nothing changed.
+
 ## Session efficiency signals
 
 `clyde efficiency` mines the JSONL logs for cache reuse, tokens/cost, compaction,

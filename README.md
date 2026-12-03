@@ -23,7 +23,7 @@ pricing/    was claude-pricing     : pricing data, JSONL parsing, cost math (lib
 ## Command surface
 
 ```
-clyde session  <search|ls|resume|tag|reindex|stage|enrich|doctor>        # catalog
+clyde session  <search|ls|resume|move|tag|reindex|export|stage|enrich|scope|doctor>   # catalog
 clyde mcp      <serve|register|unregister|status|bundle>                 # session-catalog MCP server
 clyde report   <collect|render>                                          # was `cr`; render: markdown|pdf|html|marquee-html|marquee-markdown
 clyde cost     <today|yesterday|daily|weekly|monthly|session|statusline|pricing>   # was `ccu`
@@ -33,6 +33,43 @@ clyde doctor                                                             # healt
 ```
 
 `clyde` owns one common global, `--log-level`, and passes it down to each tool.
+
+## Moving sessions
+
+`clyde session move <id|prefix|terms> --to <dir>` relocates one Claude Code session so it files
+under the target project directory. Afterwards `claude --resume <id>` from the target, the
+`/resume` picker, and `clyde session resume` all find it there.
+
+What moves: the transcript and its `<id>/` directory (including `subagents/`), the recorded primary
+`cwd` (exact matches of the session's first top-level `cwd` only), the session's own path
+self-references, and the catalog row.
+
+What does not move:
+
+- A session open in a running Claude Code process (refused).
+- Other paths inside tool calls and tool output: that is history.
+- Nested `cwd` values and top-level `cwd` values other than the primary cwd.
+- Claude Code's own state: `.config.json` `projects[...]`, `history.jsonl`, per-project `memory/`.
+- A session across the work/personal scope boundary (refused).
+- Staged-only (TTL-reaped) sessions, and bulk moves.
+
+`move` is CLI-only. The sessions MCP server stays read-only.
+
+Every refusal happens before anything changes and exits 1. Refusals include: `--to` is not an
+existing directory; `CLAUDE_CODE_PROJECT_DIR_NAME` is set; the session is live (a
+`<claude-dir>/sessions/<pid>.json` names it); the session has no live transcript or no recorded
+`cwd`; the destination project dir already holds that session id; the target's encoded name
+collides with the source's for a different directory; the source and destination scopes differ.
+
+Exit codes: `0` moved, or already in the target (post-commit cleanup problems warn on stderr and
+name each leftover path); `1` nothing moved, or the source grew after the commit and both copies
+were kept; `2` usage errors (clap). An id-shaped argument must resolve to exactly one session and
+never falls through to a text search. `--no-reindex` skips the lazy reindex.
+
+```
+$ clyde session move 3f2a9c1e --to ~/repos/tatari-tv/clyde
+moved 3f2a9c1e-... /home/me/old-dir -> /home/me/repos/tatari-tv/clyde
+```
 
 ## External tools in `--help`
 
