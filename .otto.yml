@@ -161,7 +161,7 @@ tasks:
         help: "Run shard k/N of the mutant set (round-robin); e.g. 0/4"
       --jobs:
         default: ""
-        help: "Parallel mutant jobs (default 8; rejected with --in-place)"
+        help: "Parallel mutant jobs (default 4; rejected with --in-place)"
       --in-place:
         default: false
         help: "Mutate this checkout instead of copying it per job (single job; CI uses this)"
@@ -262,7 +262,7 @@ tasks:
         MUTANT_JOBS=1
         JOBS_ARGS=(--in-place)
       else
-        MUTANT_JOBS="${jobs:-8}"
+        MUTANT_JOBS="${jobs:-4}"
         JOBS_ARGS=(--jobs "$MUTANT_JOBS")
       fi
       CORES=$(nproc)
@@ -341,8 +341,18 @@ tasks:
       # non-zero. otto collapses any task failure to exit 1, and the report job has to tell
       # 2 (missed), 3 (timeout), 4 (baseline failed), 5/6 (diff mismatch/invalid) apart. The task
       # still exits with that code, so a local run fails loudly.
+      # MEMORY CAP. cargo-mutants bounds a mutant by TIME (`--timeout`), never by memory, and a
+      # mutated loop can allocate without limit for the whole timeout, times every job. On ripr
+      # (2026-12-02) a run grew until systemd-oomd killed the terminal's whole cgroup, taking herdr
+      # and every agent with it. Running inside its own transient scope makes the runaway the only
+      # thing that dies. `MemorySwapMax=0` so a runaway fails fast instead of thrashing swap.
+      # Skipped where there is no user systemd (CI runners): they are isolated per job already.
+      CAP=()
+      if [ -z "${CI:-}" ] && command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet true 2>/dev/null; then
+        CAP=(systemd-run --user --scope --quiet -p "MemoryMax=${MUTANTS_MEMORY_MAX:-32G}" -p MemorySwapMax=0)
+      fi
       rc=0
-      cargo mutants --workspace --timeout 300 --annotations auto \
+      "${CAP[@]}" cargo mutants --workspace --timeout 300 --annotations auto \
         "${SCOPE_ARGS[@]}" "${SHARD_ARGS[@]}" "${JOBS_ARGS[@]}" || rc=$?
       echo "$rc" > rc
       echo "mutants: cargo-mutants exit code $rc written to $(pwd)/rc"
