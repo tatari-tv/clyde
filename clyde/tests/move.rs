@@ -587,3 +587,37 @@ fn unrelated_session_is_untouched() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!((fx.row(SID_OTHER), tree(&fx.project_dir(&b))), other_before);
 }
+
+/// A second move of the same session while one holds the per-session move lock refuses and
+/// changes nothing.
+///
+/// BITES: drop `lock::acquire` from `cmd_move` and this move succeeds.
+#[test]
+fn concurrent_move_of_the_same_session_refuses_and_changes_nothing() {
+    use std::os::fd::AsRawFd;
+    let fx = Fixture::new();
+    let src = fx.dir("work/alpha");
+    let dst = fx.dir("work/target");
+    fx.seed(SID_ALPHA, &src, "migrate the kubernetes ingress");
+    fx.reindex();
+    let before = fx.snapshot(SID_ALPHA, &fx.project_dir(&src));
+
+    let lock_dir = fx.db_path.parent().unwrap().join("move-locks");
+    fs::create_dir_all(&lock_dir).unwrap();
+    let held = fs::File::create(lock_dir.join(format!("{SID_ALPHA}.lock"))).unwrap();
+    // SAFETY: the fd is owned by `held`, open for the duration of the call.
+    let rc = unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(rc, 0, "test could not take the move lock");
+
+    let out = fx.mv(&[SID_ALPHA], &dst);
+    assert!(
+        stderr(&out).contains(&format!("another move of {SID_ALPHA} is running")),
+        "{out:?}"
+    );
+    assert_refused_unchanged(&fx, &out, SID_ALPHA, &fx.project_dir(&src), &before);
+    assert!(tree(&fx.project_dir(&dst)).is_empty(), "nothing may land at the destination");
+
+    drop(held);
+    let ok = fx.mv(&[SID_ALPHA], &dst);
+    assert_eq!(ok.status.code(), Some(0), "the move runs once the lock is free: {ok:?}");
+}

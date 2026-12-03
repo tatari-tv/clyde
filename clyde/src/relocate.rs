@@ -2,11 +2,13 @@
 //!
 //! The thin shell over `session::relocate` (rewrite, prepare, finish) and `sessions` (destination
 //! facts, scope gate, `Db::relocate`). Order, with the commit as the single point of no return:
-//! preflight (read-only, every refusal) -> prepare -> re-check -> commit -> finish -> staged refresh
-//! -> verify. Before the commit any failure rolls back and exits 1; after it, failures warn. Design:
+//! move lock -> preflight (read-only, every refusal) -> prepare -> re-check -> commit -> finish ->
+//! staged refresh -> verify. Before the commit any failure rolls back and exits 1; after it,
+//! failures warn. The per-session move lock is held throughout. Design:
 //! `docs/plan/2026-12-02-clyde-session-move.md`.
 
 mod live;
+mod lock;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,7 +50,7 @@ enum Preflight {
     },
 }
 
-pub(crate) fn cmd_move(db: &Db, args: MoveArgs) -> Result<()> {
+pub(crate) fn cmd_move(db: &Db, db_path: &Path, args: MoveArgs) -> Result<()> {
     log::debug!(
         "cmd_move: query={:?} to={} no_reindex={}",
         args.query,
@@ -75,6 +77,8 @@ pub(crate) fn cmd_move(db: &Db, args: MoveArgs) -> Result<()> {
     let Some((id, announce)) = settle(resolution, &args.query) else {
         bail!("cancelled");
     };
+    // Held until this function returns: preflight, commit, finish, staged refresh, verify.
+    let _lock = lock::acquire(db_path, &id)?;
     let rec = db
         .get(&id)?
         .ok_or_else(|| eyre::eyre!("session {id} resolved but not found in the catalog"))?;
