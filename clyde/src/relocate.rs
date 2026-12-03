@@ -236,7 +236,31 @@ fn execute(db: &Db, plan: Plan) -> Result<()> {
         facts: plan.facts.clone(),
     };
     if let Err(e) = db.relocate(&id, &plan.prior_transcript, &row) {
-        return Err(rollback(prepared, e.wrap_err("catalog commit failed")));
+        let now = match db.get(&id) {
+            Ok(now) => now,
+            Err(read_err) => {
+                warn(&format!(
+                    "could not re-read the catalog row after the failed commit: {read_err:#}"
+                ));
+                None
+            }
+        };
+        return Err(match commit_failure_step(now.as_ref(), &row.transcript_path) {
+            CommitFailure::Rollback => rollback(prepared, e.wrap_err("catalog commit failed")),
+            CommitFailure::KeepBoth => {
+                let source = plan.relocation.source_transcript();
+                let dest = plan.relocation.dest_transcript();
+                // `prepared` is deliberately not aborted: the catalog references the destination
+                // copy, so deleting it would leave the row dangling.
+                e.wrap_err(format!(
+                    "catalog commit failed, but a concurrent reindex already pointed the catalog at the \
+                     prepared copy, so both copies were kept: {} and {}. The catalog points at {}",
+                    source.display(),
+                    dest.display(),
+                    dest.display()
+                ))
+            }
+        });
     }
 
     // Past the commit: the catalog points at the target. Everything below warns.
@@ -367,6 +391,26 @@ fn overwrite(src: &Path, dst: &Path) -> Result<()> {
     }
     let bytes = fs::read(src).with_context(|| format!("failed to read {}", src.display()))?;
     common::atomic::write_atomic(dst, &bytes)
+}
+
+/// What to do with the prepared copies when the commit's compare-and-swap missed.
+#[derive(Debug, PartialEq, Eq)]
+enum CommitFailure {
+    /// The row does not name the destination: remove the prepared copies as for any pre-commit
+    /// failure.
+    Rollback,
+    /// A concurrent reindex indexed the prepared copy and the row already names it: deleting it
+    /// would leave the catalog pointing at nothing, so both copies stay.
+    KeepBoth,
+}
+
+/// The decision after a failed commit, pure: only a row that now names this move's destination
+/// transcript keeps the prepared copies. An absent or unreadable row rolls back.
+fn commit_failure_step(now: Option<&SessionRecord>, dest_transcript: &str) -> CommitFailure {
+    match now {
+        Some(now) if now.transcript_path.to_string_lossy() == dest_transcript => CommitFailure::KeepBoth,
+        _ => CommitFailure::Rollback,
+    }
 }
 
 /// What step 8 found on re-reading the row.

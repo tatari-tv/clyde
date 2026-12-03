@@ -207,3 +207,23 @@ fn copy_staged_treats_a_missing_subagents_dir_as_absent() {
     copy_staged(&relocation, &staged).unwrap();
     assert_eq!(fs::read(staged.join(format!("{FIXTURE_SID}.jsonl"))).unwrap(), b"{}\n");
 }
+
+/// A concurrent reindex indexed the prepared copy before the commit: the row names the
+/// destination, so the prepared copy stays.
+///
+/// BITES: always roll back and this returns `Rollback`, deleting the file the catalog names.
+#[test]
+fn commit_failure_keeps_both_when_the_row_names_the_destination() {
+    let now = record("/w/new", "/p/-w-new", DEST);
+    assert_eq!(commit_failure_step(Some(&now), DEST), CommitFailure::KeepBoth);
+}
+
+/// The row still names the source, or a third transcript, or is gone: roll back as before.
+#[test]
+fn commit_failure_rolls_back_otherwise() {
+    let at_source = record("/w/old", "/p/-w-old", SOURCE);
+    assert_eq!(commit_failure_step(Some(&at_source), DEST), CommitFailure::Rollback);
+    let elsewhere = record("/w/third", "/p/-w-third", ELSEWHERE);
+    assert_eq!(commit_failure_step(Some(&elsewhere), DEST), CommitFailure::Rollback);
+    assert_eq!(commit_failure_step(None, DEST), CommitFailure::Rollback);
+}
