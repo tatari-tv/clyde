@@ -426,7 +426,9 @@ Two operational notes:
 
    **macOS has no systemd, so `--install-timer` does not apply.** Schedule the same command with a
    launchd agent. Save this as `~/Library/LaunchAgents/com.user.clyde-reindex.plist`, using the
-   absolute path from `command -v clyde` (launchd's `PATH` is minimal):
+   absolute path from `command -v clyde` (launchd's `PATH` is minimal). Also replace both log paths
+   (`/Users/YOU/...`) with writable absolute paths under your home directory, or launchd cannot
+   write the job's output:
 
    ```xml
    <?xml version="1.0" encoding="UTF-8"?>
@@ -454,7 +456,13 @@ Two operational notes:
    plutil -lint ~/Library/LaunchAgents/com.user.clyde-reindex.plist
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.clyde-reindex.plist
    launchctl print gui/$(id -u)/com.user.clyde-reindex   # state, last exit code
-   launchctl bootout gui/$(id -u)/com.user.clyde-reindex # remove
+   ```
+
+   To stop the scheduled reindex, unload the agent (it loads again at next login while the plist
+   stays in `~/Library/LaunchAgents`):
+
+   ```bash
+   launchctl bootout gui/$(id -u)/com.user.clyde-reindex
    ```
 
    This runs hourly at :15; unlike `StartInterval`, a run missed during sleep fires once on wake.
