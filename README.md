@@ -344,6 +344,13 @@ projects-dir: ~/.claude/projects   # where transcripts live (default)
 reindex-on-start: true             # one-shot incremental reindex at startup (default)
 ```
 
+The startup reindex is synchronous: `initialize` answers only after it finishes. On a large
+catalog an incremental pass takes over a minute (about 90 s for 262k transcripts), which exceeds the
+MCP host's connect timeout (30 s in Claude Code), so the server fails to connect. For a large
+catalog, set `reindex-on-start: false` and keep the catalog fresh with a scheduled
+`clyde session reindex` (see "Reaped transcripts, staging", below). The server never reindexes
+after startup, so with the flag off its index is as fresh as the last scheduled run.
+
 ## Resuming sessions
 
 `clyde session resume <id>` opens a session in the directory it originally ran in, in one step -
@@ -416,6 +423,49 @@ Two operational notes:
    6h, and `clyde doctor` reports whether that timer is present. Without it, sessions keep aging
    into the permanently-unpriceable state. `clyde session stage` remains the manual, tunable entry
    point (`--dormant-after`, `--all`).
+
+   **macOS has no systemd, so `--install-timer` does not apply.** Schedule the same command with a
+   launchd agent. Save this as `~/Library/LaunchAgents/com.user.clyde-reindex.plist`, using the
+   absolute path from `command -v clyde` (launchd's `PATH` is minimal):
+
+   ```xml
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0">
+   <dict>
+       <key>Label</key><string>com.user.clyde-reindex</string>
+       <key>ProgramArguments</key>
+       <array>
+           <string>/absolute/path/to/clyde</string>
+           <string>session</string>
+           <string>reindex</string>
+       </array>
+       <key>StartCalendarInterval</key><dict><key>Minute</key><integer>15</integer></dict>
+       <key>RunAtLoad</key><true/>
+       <key>Nice</key><integer>10</integer>
+       <key>ProcessType</key><string>Background</string>
+       <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/clyde-reindex.log</string>
+       <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/clyde-reindex.log</string>
+   </dict>
+   </plist>
+   ```
+
+   ```bash
+   plutil -lint ~/Library/LaunchAgents/com.user.clyde-reindex.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.clyde-reindex.plist
+   launchctl print gui/$(id -u)/com.user.clyde-reindex   # state, last exit code
+   launchctl bootout gui/$(id -u)/com.user.clyde-reindex # remove
+   ```
+
+   This runs hourly at :15; unlike `StartInterval`, a run missed during sleep fires once on wake.
+   launchd does not inherit your shell environment: if you set `XDG_CONFIG_HOME` or
+   `XDG_DATA_HOME` there, add them under `EnvironmentVariables` in the plist, or the job reads a
+   different config and catalog than your shell does.
+
+   Each run reindexes, stages dormant transcripts, and prices the new rows, so `staged/` keeps
+   growing: nothing prunes it. An incremental pass takes about 90 seconds on a 262k-transcript
+   catalog even when little changed. `clyde doctor` looks only for the systemd units, so a launchd
+   agent does not satisfy its timer check.
 2. **Re-run `report collect` for any window whose artifact predates this behavior.** Older artifacts
    silently omitted archived sessions and carry no marker saying so, so a `report merge` mixing old
    and new artifacts understates by whatever the old one dropped. Re-collecting is cheap: it reads
