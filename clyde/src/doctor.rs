@@ -854,10 +854,16 @@ fn print_retention(retention: &Retention) {
         }
     };
     println!("  transcripts:   kept {value}");
+    let basis = match retention.days() {
+        Some(_) => format!(
+            "`cleanupPeriodDays` less {}d, at least 1d",
+            crate::retention::STAGE_MARGIN_DAYS
+        ),
+        None => "fallback: retention unknown".to_string(),
+    };
     println!(
-        "  staging:       after {}d idle (`cleanupPeriodDays` less {}d)",
-        retention.stage_after_days(),
-        crate::retention::STAGE_MARGIN_DAYS
+        "  staging:       after {}d idle ({basis})",
+        retention.stage_after_days()
     );
     if retention.needs_warning() {
         // Point at the file that WON, not always the user file: editing ~/.claude/settings.json

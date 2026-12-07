@@ -15,13 +15,33 @@ pub const STAGE_MARGIN_DAYS: u64 = 7;
 /// staging used before it read retention. An unknown window fails toward staging, never away.
 pub const FALLBACK_STAGE_AFTER_DAYS: u64 = 7;
 
-/// The effective retention for the machine: managed settings under `/etc/claude-code`, else
-/// `<home>/.claude/settings.json`, else Claude Code's default.
+/// Overrides where clyde looks for Claude Code's managed settings (default `/etc/claude-code`).
+/// It lets a hermetic test, or a host whose managed settings live elsewhere, choose the directory.
+pub const MANAGED_SETTINGS_DIR_ENV: &str = "CLYDE_MANAGED_SETTINGS_DIR";
+
+/// The effective retention for the machine: managed settings (`$CLYDE_MANAGED_SETTINGS_DIR`, else
+/// `/etc/claude-code`), else `<home>/.claude/settings.json`, else Claude Code's default.
 pub fn effective(home: &Path) -> Retention {
-    resolve(
-        Path::new(MANAGED_SETTINGS_DIR),
-        &home.join(".claude").join("settings.json"),
-    )
+    let managed = std::env::var_os(MANAGED_SETTINGS_DIR_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(MANAGED_SETTINGS_DIR));
+    resolve(&managed, &home.join(".claude").join("settings.json"))
+}
+
+/// The staging cutoff when retention cannot be resolved at all (no home dir to read settings
+/// from): idle [`FALLBACK_STAGE_AFTER_DAYS`], the same as an unreadable settings file.
+pub fn fallback_cutoff(now: DateTime<Utc>) -> DateTime<Utc> {
+    cutoff_after(FALLBACK_STAGE_AFTER_DAYS, now)
+}
+
+/// `now` less `days`. A span too large for `chrono` is one Claude Code never reaps, so nothing is
+/// staged.
+fn cutoff_after(days: u64, now: DateTime<Utc>) -> DateTime<Utc> {
+    i64::try_from(days)
+        .ok()
+        .and_then(chrono::Duration::try_days)
+        .and_then(|span| now.checked_sub_signed(span))
+        .unwrap_or(DateTime::<Utc>::MIN_UTC)
 }
 
 /// The `cleanupPeriodDays` floor `doctor` recommends. Claude Code's default is 30.
@@ -152,14 +172,8 @@ impl Retention {
     }
 
     /// The dormancy cutoff for staging: a session idle since at or before this instant is staged.
-    /// A window too large for `chrono` is one Claude Code never reaps, so nothing is staged.
     pub fn stage_cutoff(&self, now: DateTime<Utc>) -> DateTime<Utc> {
-        let days = self.stage_after_days();
-        i64::try_from(days)
-            .ok()
-            .and_then(chrono::Duration::try_days)
-            .and_then(|span| now.checked_sub_signed(span))
-            .unwrap_or(DateTime::<Utc>::MIN_UTC)
+        cutoff_after(self.stage_after_days(), now)
     }
 }
 

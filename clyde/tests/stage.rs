@@ -37,6 +37,17 @@ impl Fixture {
         fs::write(dir.join("settings.json"), format!(r#"{{"cleanupPeriodDays": {days}}}"#)).unwrap();
     }
 
+    /// Set `cleanupPeriodDays` in the fixture's managed settings, which beat the user file.
+    fn managed_retention(&self, days: u64) {
+        let dir = self.root().join("etc-claude-code");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("managed-settings.json"),
+            format!(r#"{{"cleanupPeriodDays": {days}}}"#),
+        )
+        .unwrap();
+    }
+
     /// Seed one session whose last activity was `idle_days` ago.
     fn seed(&self, idle_days: i64) {
         let cwd = self.root().join("work");
@@ -65,6 +76,7 @@ impl Fixture {
             .env("XDG_CONFIG_HOME", root.join("xdg-config"))
             .env("XDG_DATA_HOME", root.join("xdg-data"))
             .env("XDG_CACHE_HOME", root.join("xdg-cache"))
+            .env("CLYDE_MANAGED_SETTINGS_DIR", root.join("etc-claude-code"))
             .env_remove("CLAUDE_CODE_PROJECT_DIR_NAME")
             .current_dir(&root)
             .output()
@@ -125,5 +137,19 @@ fn an_explicit_dormant_after_still_overrides_the_cutoff() {
     assert!(
         fx.staged(),
         "an explicit --dormant-after beats the retention-derived default"
+    );
+}
+
+#[test]
+fn managed_retention_beats_the_user_file() {
+    let fx = Fixture::new();
+    fx.retention(365);
+    fx.managed_retention(30);
+    fx.seed(30);
+
+    fx.clyde(&["session", "reindex"]);
+    assert!(
+        fx.staged(),
+        "managed 30d -> stage after 23d, whatever the user file says"
     );
 }
