@@ -42,7 +42,7 @@ fn healthy_when_everything_resolves_to_clyde() {
     fs::write(&sl, "#!/usr/bin/env bash\nclyde cost today --total\n").unwrap();
     seed_clyde_events_db(&paths, 4);
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(report.healthy(), "expected healthy: {report:?}");
     assert_eq!(report.events_db_rows, Some(4));
     assert_eq!(report.hook_global, Target::Clyde);
@@ -61,7 +61,7 @@ fn unhealthy_with_legacy_hook() {
     )
     .unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(!report.healthy());
     assert_eq!(report.hook_global, Target::Legacy("claude-permit"));
 }
@@ -74,7 +74,7 @@ fn unhealthy_when_events_db_stranded_at_legacy_path() {
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     fs::write(&legacy, b"db").unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(report.events_db_at_legacy);
     assert!(!report.healthy());
 }
@@ -90,7 +90,7 @@ fn unhealthy_when_both_events_dbs_present() {
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     fs::write(&legacy, b"db").unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(report.events_db_at_clyde);
     assert!(report.events_db_at_legacy);
     assert!(
@@ -104,7 +104,7 @@ fn absent_integrations_are_not_unhealthy() {
     let dir = TempDir::new().unwrap();
     let paths = paths_under(dir.path());
     // Nothing seeded: a clean machine with no integrations is healthy (nothing to repoint).
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(report.healthy());
     assert_eq!(report.hook_global, Target::Absent);
     assert_eq!(report.statusline, Target::Absent);
@@ -118,7 +118,7 @@ fn legacy_only_cost_config_is_unhealthy() {
     fs::create_dir_all(ccu.parent().unwrap()).unwrap();
     fs::write(&ccu, "log-level: info\n").unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(!report.healthy());
     assert!(report.legacy_state.iter().any(|c| c.contains("ccu")));
 }
@@ -130,7 +130,7 @@ fn legacy_klod_dirs_are_unhealthy() {
     fs::create_dir_all(paths.xdg_data.join("klod")).unwrap();
     fs::create_dir_all(paths.xdg_config.join("klod")).unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(!report.healthy());
     assert!(report.legacy_state.iter().any(|c| c.contains("klod data dir")));
     assert!(report.legacy_state.iter().any(|c| c.contains("klod config dir")));
@@ -147,7 +147,7 @@ fn legacy_permit_config_and_pricing_override_are_unhealthy() {
     fs::create_dir_all(cr_pricing.parent().unwrap()).unwrap();
     fs::write(&cr_pricing, "{}").unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(!report.healthy());
     assert!(report.legacy_state.iter().any(|c| c.contains("permit config")));
     assert!(report.legacy_state.iter().any(|c| c.contains("pricing override")));
@@ -166,7 +166,7 @@ fn mixed_statusline_reads_as_legacy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.statusline, Target::Legacy("ccu"));
     assert!(!report.healthy());
 }
@@ -186,7 +186,7 @@ fn mixed_hook_reads_as_legacy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.hook_global, Target::Legacy("claude-permit"));
     assert!(!report.healthy());
 }
@@ -208,7 +208,7 @@ fn clyde_service_with_klod_execstart_is_legacy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.timer, Target::Legacy("klod"));
     assert_eq!(report.timer_unit.as_deref(), Some("clyde-enrich.service"));
     assert!(report.timer_execstart.as_deref().unwrap().contains("klod"));
@@ -234,7 +234,7 @@ fn clyde_service_with_stale_sessions_subcommand_is_legacy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.timer, Target::Legacy("sessions enrich"));
     assert_eq!(report.timer_unit.as_deref(), Some("clyde-enrich.service"));
     assert!(!report.healthy());
@@ -247,7 +247,7 @@ fn log_locations_always_report_the_unified_clyde_logs_dir() {
     let dir = TempDir::new().unwrap();
     let paths = paths_under(dir.path());
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     let unified = paths.xdg_data.join("clyde").join("logs");
     assert_eq!(
         report.log_locations,
@@ -270,7 +270,7 @@ fn legacy_log_dirs_are_listed_but_do_not_affect_healthy() {
     fs::create_dir_all(paths.xdg_data.join("ccu").join("logs")).unwrap();
     fs::create_dir_all(paths.xdg_data.join("claude-permit").join("logs")).unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.legacy_log_dirs.len(), 2);
     assert!(
         report
@@ -304,7 +304,7 @@ fn clyde_service_with_clyde_execstart_is_healthy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.timer, Target::Clyde);
     assert_eq!(report.timer_unit.as_deref(), Some("clyde-enrich.service"));
     assert!(report.healthy());
@@ -321,7 +321,7 @@ fn diagnose_with_enrich_unit(paths: &Paths, body: &str) -> Report {
         .join("clyde-enrich.service");
     fs::create_dir_all(unit.parent().unwrap()).unwrap();
     fs::write(&unit, body).unwrap();
-    diagnose(paths, Ok(Vec::new())).unwrap()
+    diagnose(paths, &[], None).unwrap()
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn a_dangling_klod_enable_symlink_is_unhealthy_and_names_its_path() {
     );
     assert!(fs::symlink_metadata(&link).is_ok(), "the link itself must be present");
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
 
     assert!(
         !report.healthy(),
@@ -453,7 +453,7 @@ fn a_bare_klod_timer_unit_names_its_path() {
     fs::create_dir_all(&user).unwrap();
     fs::write(user.join("klod-enrich.timer"), "[Timer]\nOnCalendar=daily\n").unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
 
     assert!(!report.healthy());
     assert_eq!(report.timer, Target::Legacy("klod"));
@@ -475,7 +475,7 @@ fn non_klod_legacy_state_is_not_klod_residue() {
     fs::create_dir_all(ccu.parent().unwrap()).unwrap();
     fs::write(&ccu, "x: 1\n").unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
 
     assert!(!report.healthy(), "unmigrated ccu config is still unhealthy");
     assert!(
@@ -504,7 +504,7 @@ fn a_bare_klod_service_unit_is_unhealthy_and_names_its_path() {
     )
     .unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
 
     assert!(!report.healthy(), "a surviving klod service unit must fail loud");
     assert_eq!(report.timer, Target::Legacy("klod"));
@@ -529,7 +529,7 @@ fn doctor_reports_the_reindex_timer_absent_when_never_installed() {
     let dir = TempDir::new().unwrap();
     let paths = paths_under(dir.path());
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.reindex_timer, Target::Absent);
     // Absence is a NOTE, not an unhealthy verdict: scheduling is a host policy choice, and doctor
     // must not fail over one.
@@ -546,7 +546,7 @@ fn doctor_reports_the_reindex_timer_present_when_fully_installed() {
     let paths = paths_under(dir.path());
     crate::bootstrap::install_clyde_reindex_timer(&paths).unwrap();
 
-    let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.reindex_timer, Target::Clyde);
 }
 
@@ -566,7 +566,7 @@ fn doctor_reports_absent_when_any_single_reindex_piece_is_missing() {
         };
         fs::remove_file(&path).unwrap();
 
-        let report = diagnose(&paths, Ok(Vec::new())).unwrap();
+        let report = diagnose(&paths, &[], None).unwrap();
         assert_eq!(
             report.reindex_timer,
             Target::Absent,
@@ -687,17 +687,44 @@ fn a_dangling_symlink_is_not_a_pair() {
 }
 
 #[test]
-fn an_ungatherable_project_list_reports_the_staging_fallback() {
+fn a_discovery_failure_never_replaces_the_settings_window() {
     let dir = TempDir::new().unwrap();
     let paths = paths_under(dir.path());
-    let unknown = crate::retention::Retention::Unreadable {
-        file: dir.path().join("sessions.db"),
-        reason: "catalog: locked".to_string(),
-    };
-    let report = diagnose(&paths, Err(unknown.clone())).unwrap();
-    assert_eq!(report.transcript_retention, unknown);
+    let failure = Discovery::Catalog("sessions.db: locked".to_string());
+    let report = diagnose(&paths, &[], Some(failure.clone())).unwrap();
     assert_eq!(
-        report.transcript_retention.stage_after_days(),
-        crate::retention::FALLBACK_STAGE_AFTER_DAYS
+        report.transcript_retention,
+        crate::retention::Retention::Default,
+        "the window still comes from the Claude settings files, never the catalog"
     );
+    assert_eq!(report.retention_discovery, Some(failure));
+}
+
+#[test]
+fn staging_line_reports_the_catalog_fallback() {
+    let line = staging_line(
+        &crate::retention::Retention::Default,
+        Some(&Discovery::Catalog("sessions.db: locked".to_string())),
+    );
+    assert!(line.contains("after 7d idle"), "{line}");
+    assert!(line.contains("catalog unreadable: sessions.db: locked"), "{line}");
+}
+
+#[test]
+fn staging_line_says_a_bad_config_stops_staging() {
+    let line = staging_line(
+        &crate::retention::Retention::Default,
+        Some(&Discovery::Config("unknown key `foo`".to_string())),
+    );
+    assert!(line.contains("not running"), "{line}");
+    assert!(
+        !line.contains("after 7d idle"),
+        "a bad config applies no fallback: {line}"
+    );
+}
+
+#[test]
+fn staging_line_with_no_failure_reports_the_window() {
+    let line = staging_line(&crate::retention::Retention::Default, None);
+    assert!(line.contains("after 23d idle"), "{line}");
 }
