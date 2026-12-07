@@ -3,7 +3,7 @@
 use super::*;
 use crate::bootstrap::Paths;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 /// Build a `Paths` rooted under `root`; the caller holds the owning `TempDir`.
@@ -727,4 +727,71 @@ fn staging_line_says_a_bad_config_stops_staging() {
 fn staging_line_with_no_failure_reports_the_window() {
     let line = staging_line(&crate::retention::Retention::Default, None);
     assert!(line.contains("after 23d idle"), "{line}");
+}
+
+fn session_in(sid: &str, cwd: Option<&Path>) -> session::ParsedSession {
+    session::ParsedSession {
+        session_id: sid.to_string(),
+        cwd: cwd.map(Path::to_path_buf),
+        project_dir: PathBuf::from("/home/user/.claude/projects/-home-user-repos-foo"),
+        ai_title: None,
+        first_prompt: None,
+        command_name: None,
+        git_branch: None,
+        model: None,
+        n_msgs: 1,
+        created: None,
+        activity_at: None,
+        modified: "2026-04-10T10:00:00Z".parse().unwrap(),
+        body: String::new(),
+        jsonl_paths: vec![PathBuf::from(format!("/tmp/{sid}.jsonl"))],
+    }
+}
+
+#[test]
+fn catalog_project_dirs_include_the_cataloged_cwds() {
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("work").join("proj");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    let db_path = dir.path().join("sessions.db");
+    let db = sessions::Db::open_at(&db_path).unwrap();
+    db.upsert_session(
+        &session_in("9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042", Some(&project)),
+        "desk",
+    )
+    .unwrap();
+    drop(db);
+
+    let (dirs, failure) = catalog_project_dirs(&db_path, &[]);
+    assert_eq!(dirs, vec![project], "a cataloged project's settings feed the window");
+    assert_eq!(failure, None);
+}
+
+#[test]
+fn a_missing_catalog_lists_the_clones_and_is_never_created() {
+    let dir = TempDir::new().unwrap();
+    let clone = dir.path().join("repos").join("org").join("repo");
+    fs::create_dir_all(clone.join(".git")).unwrap();
+    let db_path = dir.path().join("sessions.db");
+
+    let (dirs, failure) = catalog_project_dirs(&db_path, &[dir.path().join("repos")]);
+    assert_eq!(dirs, vec![clone]);
+    assert_eq!(failure, None);
+    assert!(!db_path.exists(), "doctor is read-only: it never creates the catalog");
+}
+
+#[test]
+fn an_unreadable_catalog_keeps_the_clones_and_names_the_catalog() {
+    let dir = TempDir::new().unwrap();
+    let clone = dir.path().join("repos").join("org").join("repo");
+    fs::create_dir_all(clone.join(".git")).unwrap();
+    let db_path = dir.path().join("sessions.db");
+    fs::write(&db_path, b"this is not a sqlite database, not even close to one").unwrap();
+
+    let (dirs, failure) = catalog_project_dirs(&db_path, &[dir.path().join("repos")]);
+    assert_eq!(dirs, vec![clone]);
+    match failure {
+        Some(Discovery::Catalog(why)) => assert!(why.contains("sessions.db"), "{why}"),
+        other => panic!("expected a catalog failure, got {other:?}"),
+    }
 }

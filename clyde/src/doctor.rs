@@ -522,22 +522,29 @@ impl Report {
 /// source never fakes a Claude settings file: the window is still resolved from what could be read,
 /// and the failure rides beside it. A config failure dominates, since it stops staging outright.
 fn retention_project_dirs(db_path: &Path) -> (Vec<PathBuf>, Option<Discovery>) {
-    let (repo_roots, mut failure) = match common::config::load() {
+    let (repo_roots, config_failure) = match common::config::load() {
         Ok(cfg) => (cfg.repo_roots().to_vec(), None),
         Err(e) => (Vec::new(), Some(Discovery::Config(e.to_string()))),
     };
-    let clones = || crate::retention::settings_dirs(crate::retention::clone_dirs(&repo_roots));
+    let (dirs, catalog_failure) = catalog_project_dirs(db_path, &repo_roots);
+    (dirs, config_failure.or(catalog_failure))
+}
+
+/// The catalog's project dirs plus the clones under `repo_roots`. A missing catalog is never
+/// created here (`doctor` is read-only) and lists the clones alone; an unreadable one lists the
+/// clones and names the catalog.
+fn catalog_project_dirs(db_path: &Path, repo_roots: &[PathBuf]) -> (Vec<PathBuf>, Option<Discovery>) {
+    let clones = || crate::retention::settings_dirs(crate::retention::clone_dirs(repo_roots));
     if !db_path.exists() {
-        return (clones(), failure);
+        return (clones(), None);
     }
-    let dirs = match sessions::Db::open_at(db_path).and_then(|db| crate::retention::project_dirs(&db, &repo_roots)) {
-        Ok(dirs) => dirs,
-        Err(e) => {
-            failure.get_or_insert(Discovery::Catalog(format!("{}: {e}", db_path.display())));
-            clones()
-        }
-    };
-    (dirs, failure)
+    match sessions::Db::open_at(db_path).and_then(|db| crate::retention::project_dirs(&db, repo_roots)) {
+        Ok(dirs) => (dirs, None),
+        Err(e) => (
+            clones(),
+            Some(Discovery::Catalog(format!("{}: {e}", db_path.display()))),
+        ),
+    }
 }
 
 /// Compute the health picture from the filesystem under `paths`. Pure read-only (no systemctl).
