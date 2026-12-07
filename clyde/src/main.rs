@@ -12,6 +12,7 @@ mod doctor;
 mod projects;
 mod relocate;
 mod resume;
+mod retention;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -568,9 +569,11 @@ fn cmd_reindex(db: &Db, args: ReindexArgs) -> Result<()> {
     // way), but index -> durable copy -> price is the readable sequence. `clyde session stage` stays
     // the tunable entry point (`--dormant-after`, `--all`); this is the safety net. Both are
     // idempotent: `copy_if_newer` compares mtimes, so a second sweep is one stat per candidate.
+    //
+    // The cutoff follows Claude Code's `cleanupPeriodDays` (see `staging_cutoff`), not a fixed 7d:
+    // staging a session the TTL is nowhere near only duplicates a live file.
     let staged_root = session::paths::staged_dir();
-    let dormant_before = sessions::parse_since(cli::DEFAULT_STAGE_DORMANT_AFTER, cfg.date_tz())?;
-    let stage = sessions::stage_dormant(db, Some(dormant_before), &staged_root)?;
+    let stage = sessions::stage_dormant(db, Some(staging_cutoff()?), &staged_root)?;
 
     // Phase 6: after the content reindex, annotate every un-annotated session (`efficiency_json
     // IS NULL`) with its computed efficiency signals. This writes a derived read-side annotation and
@@ -706,15 +709,30 @@ pub(crate) fn resolve_one_or_exit(db: &Db, needle: &str) -> Result<String> {
 fn cmd_stage(db: &Db, args: StageArgs, tz: common::DateTz) -> Result<()> {
     // Stage off fresh mtimes, so dormancy reflects the latest activity.
     lazy_reindex(db, false);
-    let dormant_before = if args.all {
-        None
-    } else {
-        Some(sessions::parse_since(&args.dormant_after, tz)?)
+    let dormant_before = match (args.all, args.dormant_after.as_deref()) {
+        (true, _) => None,
+        (false, Some(span)) => Some(sessions::parse_since(span, tz)?),
+        (false, None) => Some(staging_cutoff()?),
     };
     let staged_root = session::paths::staged_dir();
     let stats = sessions::stage_dormant(db, dormant_before, &staged_root)?;
     print_stage(&stats);
     Ok(())
+}
+
+/// The default staging cutoff, ONE definition shared by the reindex sweep and `clyde session stage`
+/// so the automatic and explicit paths never drift: idle for Claude Code's `cleanupPeriodDays` less
+/// [`retention::STAGE_MARGIN_DAYS`], or [`retention::FALLBACK_STAGE_AFTER_DAYS`] when the window is
+/// unreadable.
+fn staging_cutoff() -> Result<chrono::DateTime<chrono::Utc>> {
+    let home = bootstrap::Paths::from_env()?.home;
+    let retention = retention::effective(&home);
+    let cutoff = retention.stage_cutoff(chrono::Utc::now());
+    debug!(
+        "staging_cutoff: retention={retention:?} stage_after_days={} cutoff={cutoff}",
+        retention.stage_after_days()
+    );
+    Ok(cutoff)
 }
 
 fn cmd_enrich(db: &Db, args: EnrichArgs, tz: common::DateTz) -> Result<()> {

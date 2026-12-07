@@ -418,11 +418,15 @@ nothing.
 Two operational notes:
 
 1. **Run `clyde session reindex` on a timer so staging beats the TTL.** `reindex` stages every
-   dormant (>=7d idle) transcript before pricing, so a durable copy exists before Claude Code can
-   reap it. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that does this every
-   6h, and `clyde doctor` reports whether that timer is present. Without it, sessions keep aging
-   into the permanently-unpriceable state. `clyde session stage` remains the manual, tunable entry
-   point (`--dormant-after`, `--all`).
+   transcript idle for Claude Code's `cleanupPeriodDays` less 7 days, before pricing, so a durable
+   copy exists before Claude Code can reap it and no copy is made of a session the TTL is nowhere
+   near (30d default -> staged after 23d idle; 365d -> after 358d). The window is read from the
+   managed settings under `/etc/claude-code`, else `~/.claude/settings.json`; when it is unreadable,
+   staging falls back to 7d. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that
+   does this every 6h, and `clyde doctor` reports whether that timer is present and the cutoff in
+   force. Without it, sessions keep aging into the permanently-unpriceable state. `clyde session
+   stage` uses the same cutoff by default and remains the manual, tunable entry point
+   (`--dormant-after`, `--all`).
 
    **macOS has no systemd, so `--install-timer` does not apply.** Schedule the same command with a
    launchd agent. Save this as `~/Library/LaunchAgents/com.user.clyde-reindex.plist`, using the
