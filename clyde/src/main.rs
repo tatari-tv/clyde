@@ -736,11 +736,8 @@ fn staging_cutoff(db: &Db, repo_roots: &[PathBuf]) -> chrono::DateTime<chrono::U
         );
         return retention::fallback_cutoff(now);
     };
-    let projects = match db.project_dirs() {
-        Ok(mut projects) => {
-            projects.extend(retention::clone_dirs(repo_roots));
-            projects
-        }
+    let projects = match retention::project_dirs(db, repo_roots) {
+        Ok(projects) => projects,
         Err(e) => {
             warn!(
                 "staging_cutoff: could not list project dirs ({e}); staging after {}d idle",

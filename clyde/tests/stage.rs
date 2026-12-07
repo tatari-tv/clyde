@@ -48,9 +48,14 @@ impl Fixture {
         .unwrap();
     }
 
-    /// Seed one session whose last activity was `idle_days` ago.
+    /// Seed one session at `<root>/work` whose last activity was `idle_days` ago.
     fn seed(&self, idle_days: i64) {
-        let cwd = self.root().join("work");
+        self.seed_in("work", idle_days);
+    }
+
+    /// Seed the session at `<root>/<rel>`, last active `idle_days` ago.
+    fn seed_in(&self, rel: &str, idle_days: i64) {
+        let cwd = self.root().join(rel);
         fs::create_dir_all(&cwd).unwrap();
         let at = (Utc::now() - Duration::days(idle_days)).to_rfc3339();
         let project = self
@@ -190,5 +195,22 @@ fn a_fresh_clone_with_no_sessions_still_shortens_the_window() {
     assert!(
         fx.staged(),
         "a clone under repo-roots sets 30d before any session runs there -> stage after 23d"
+    );
+}
+
+#[test]
+fn a_git_root_local_window_applies_to_a_session_in_a_subdirectory() {
+    let fx = Fixture::new();
+    fx.retention(365);
+    let repo = fx.root().join("proj");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    fs::write(repo.join(".claude/settings.local.json"), r#"{"cleanupPeriodDays": 30}"#).unwrap();
+    fx.seed_in("proj/pkg/api", 30);
+
+    fx.clyde(&["session", "reindex"]);
+    assert!(
+        fx.staged(),
+        "the git root's local 30d applies to a session in a subdirectory -> stage after 23d"
     );
 }

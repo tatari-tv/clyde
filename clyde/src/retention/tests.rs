@@ -306,3 +306,28 @@ fn clone_dirs_lists_org_repo_dirs_under_each_root() {
         ]
     );
 }
+
+#[test]
+fn settings_dirs_climb_to_the_git_root_and_no_further() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("repo");
+    let deep = root.join("pkg").join("api");
+    fs::create_dir_all(&deep).unwrap();
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let loose = dir.path().join("loose");
+    fs::create_dir_all(&loose).unwrap();
+
+    let got = settings_dirs([deep.clone(), loose.clone()]);
+    assert_eq!(got, vec![loose, root.clone(), root.join("pkg"), deep]);
+}
+
+#[test]
+fn settings_dirs_treat_a_worktree_git_file_as_the_root() {
+    let dir = TempDir::new().unwrap();
+    let wt = dir.path().join("wt");
+    let sub = wt.join("src");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(wt.join(".git"), "gitdir: /elsewhere\n").unwrap();
+
+    assert_eq!(settings_dirs([sub.clone()]), vec![wt, sub]);
+}

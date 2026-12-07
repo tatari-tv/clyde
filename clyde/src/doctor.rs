@@ -30,7 +30,7 @@ use crate::retention::{DEFAULT_CLEANUP_PERIOD_DAYS, RECOMMENDED_CLEANUP_PERIOD_D
 pub fn run(db_path: &Path) -> Result<i32> {
     debug!("doctor::run: db={}", db_path.display());
     let paths = Paths::from_env()?;
-    let report = diagnose(&paths, &retention_project_dirs(db_path))?;
+    let report = diagnose(&paths, retention_project_dirs(db_path))?;
     print_report(&paths, &report, &reposlugs_ptns_line());
     // Config and catalog are both best-effort here. `doctor` exists to tell an operator what is
     // wrong, so it must still print everything it CAN when one source is unreadable, and say which
@@ -502,30 +502,30 @@ impl Report {
     }
 }
 
-/// The project dirs whose settings feed the retention window, exactly as staging gathers them: the
-/// catalog's session dirs plus every clone under `repo-roots`. Best-effort like the rest of
-/// `doctor`: an unreadable catalog or config drops that source, and the attribution section says why.
-fn retention_project_dirs(db_path: &Path) -> Vec<PathBuf> {
-    let mut dirs = if db_path.exists() {
-        match sessions::Db::open_at(db_path).and_then(|db| db.project_dirs()) {
-            Ok(dirs) => dirs,
-            Err(e) => {
-                debug!("retention_project_dirs: catalog: {e}");
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
-    match common::config::load() {
-        Ok(cfg) => dirs.extend(crate::retention::clone_dirs(cfg.repo_roots())),
-        Err(e) => debug!("retention_project_dirs: config: {e}"),
+/// The project dirs whose settings feed the retention window, gathered exactly as staging gathers
+/// them ([`crate::retention::project_dirs`]). `Err` carries the window to report when they cannot
+/// be gathered: unknown, naming the catalog or config that failed, so `doctor` shows the same 7d
+/// fallback staging uses rather than a longer window from a partial list.
+fn retention_project_dirs(db_path: &Path) -> std::result::Result<Vec<PathBuf>, Retention> {
+    let cfg = common::config::load().map_err(|e| Retention::Unreadable {
+        file: common::config::config_file_path().unwrap_or_default(),
+        reason: format!("clyde config: {e}"),
+    })?;
+    if !db_path.exists() {
+        return Ok(crate::retention::settings_dirs(crate::retention::clone_dirs(
+            cfg.repo_roots(),
+        )));
     }
-    dirs
+    sessions::Db::open_at(db_path)
+        .and_then(|db| crate::retention::project_dirs(&db, cfg.repo_roots()))
+        .map_err(|e| Retention::Unreadable {
+            file: db_path.to_path_buf(),
+            reason: format!("catalog: {e}"),
+        })
 }
 
 /// Compute the health picture from the filesystem under `paths`. Pure read-only (no systemctl).
-pub fn diagnose(paths: &Paths, projects: &[PathBuf]) -> Result<Report> {
+pub fn diagnose(paths: &Paths, projects: std::result::Result<Vec<PathBuf>, Retention>) -> Result<Report> {
     let statusline = statusline_target(paths);
     let hook_global = hook_target(&paths.home.join(".claude").join("settings.json"));
     let hook_local = hook_target(&paths.home.join(".claude").join("settings.local.json"));
@@ -582,7 +582,10 @@ pub fn diagnose(paths: &Paths, projects: &[PathBuf]) -> Result<Report> {
     }
 
     let (log_locations, legacy_log_dirs) = log_state(paths);
-    let transcript_retention = crate::retention::effective(&paths.home, projects);
+    let transcript_retention = match projects {
+        Ok(dirs) => crate::retention::effective(&paths.home, &dirs),
+        Err(unknown) => unknown,
+    };
 
     Ok(Report {
         statusline,

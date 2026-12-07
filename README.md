@@ -423,7 +423,9 @@ Two operational notes:
    near (30d default -> staged after 23d idle; 365d -> after 358d). The window is the managed
    settings under `/etc/claude-code` (`CLYDE_MANAGED_SETTINGS_DIR` overrides the path) when they set
    it, else the SHORTEST of `~/.claude/settings.json` and the `.claude/settings{,.local}.json` of
-   every cataloged session dir and every `<org>/<repo>` clone under `repo-roots`: Claude Code honors
+   every cataloged session dir and every `<org>/<repo>` clone under `repo-roots`, each read at
+   every level up to its git root (Claude Code takes the local file from the git root for a
+   session in a subdirectory): Claude Code honors
    the key in project files too, so one repo can set a shorter window than the user file, even a
    fresh clone that has no sessions yet. A project outside both is not seen until its first session
    is reindexed. When any of those files is unreadable or invalid,

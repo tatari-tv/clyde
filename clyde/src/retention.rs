@@ -54,6 +54,40 @@ pub fn clone_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
     dirs
 }
 
+/// Every dir whose settings feed the window, the ONE gathering staging and `doctor` share: the
+/// catalog's session dirs and every clone under `repo_roots`, widened by [`settings_dirs`]. `Err`
+/// when the catalog cannot be read; the caller must then treat the window as unknown, since an
+/// unlisted project could hold the shortest one.
+pub fn project_dirs(db: &sessions::Db, repo_roots: &[PathBuf]) -> eyre::Result<Vec<PathBuf>> {
+    let mut dirs = db.project_dirs()?;
+    dirs.extend(clone_dirs(repo_roots));
+    Ok(settings_dirs(dirs))
+}
+
+/// Each dir plus its ancestors up to its git root (the nearest ancestor holding `.git`, a dir or a
+/// worktree's file). Claude Code reads `.claude/settings.local.json` from the git root even for a
+/// session started in a subdirectory. Reading both settings files at every level in between can
+/// only shorten the window, which fails toward staging.
+pub fn settings_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut out = std::collections::BTreeSet::new();
+    for dir in dirs {
+        match dir.ancestors().find(|a| a.join(".git").exists()) {
+            Some(root) => {
+                for level in dir.ancestors() {
+                    out.insert(level.to_path_buf());
+                    if level == root {
+                        break;
+                    }
+                }
+            }
+            None => {
+                out.insert(dir);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// The staging cutoff when retention cannot be resolved at all (no home dir to read settings
 /// from): idle [`FALLBACK_STAGE_AFTER_DAYS`], the same as an unreadable settings file.
 pub fn fallback_cutoff(now: DateTime<Utc>) -> DateTime<Utc> {
@@ -81,7 +115,7 @@ pub const DEFAULT_CLEANUP_PERIOD_DAYS: u64 = 30;
 const MANAGED_SETTINGS_DIR: &str = "/etc/claude-code";
 
 /// Where the effective `cleanupPeriodDays` came from, and its value.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Retention {
     /// Set to a valid whole number of days in this file.
     Set { days: u64, file: PathBuf },
