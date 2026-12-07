@@ -153,3 +153,19 @@ fn managed_retention_beats_the_user_file() {
         "managed 30d -> stage after 23d, whatever the user file says"
     );
 }
+
+#[test]
+fn a_project_window_shorter_than_the_user_window_drives_staging() {
+    let fx = Fixture::new();
+    fx.retention(365);
+    fx.seed(30);
+    let project = fx.root().join("work/.claude");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("settings.json"), r#"{"cleanupPeriodDays": 30}"#).unwrap();
+
+    fx.clyde(&["session", "reindex"]);
+    assert!(
+        fx.staged(),
+        "the session's own project sets 30d -> stage after 23d despite 365d user"
+    );
+}

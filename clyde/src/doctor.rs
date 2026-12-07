@@ -30,7 +30,7 @@ use crate::retention::{DEFAULT_CLEANUP_PERIOD_DAYS, RECOMMENDED_CLEANUP_PERIOD_D
 pub fn run(db_path: &Path) -> Result<i32> {
     debug!("doctor::run: db={}", db_path.display());
     let paths = Paths::from_env()?;
-    let report = diagnose(&paths)?;
+    let report = diagnose(&paths, &catalog_project_dirs(db_path))?;
     print_report(&paths, &report, &reposlugs_ptns_line());
     // Config and catalog are both best-effort here. `doctor` exists to tell an operator what is
     // wrong, so it must still print everything it CAN when one source is unreadable, and say which
@@ -502,8 +502,24 @@ impl Report {
     }
 }
 
+/// The catalog's project dirs, for the retention window staging uses. Best-effort like the rest of
+/// `doctor`: an unreadable catalog leaves only the managed and user files, and the attribution
+/// section says why the catalog could not be read.
+fn catalog_project_dirs(db_path: &Path) -> Vec<PathBuf> {
+    if !db_path.exists() {
+        return Vec::new();
+    }
+    match sessions::Db::open_at(db_path).and_then(|db| db.project_dirs()) {
+        Ok(dirs) => dirs,
+        Err(e) => {
+            debug!("catalog_project_dirs: {e}");
+            Vec::new()
+        }
+    }
+}
+
 /// Compute the health picture from the filesystem under `paths`. Pure read-only (no systemctl).
-pub fn diagnose(paths: &Paths) -> Result<Report> {
+pub fn diagnose(paths: &Paths, projects: &[PathBuf]) -> Result<Report> {
     let statusline = statusline_target(paths);
     let hook_global = hook_target(&paths.home.join(".claude").join("settings.json"));
     let hook_local = hook_target(&paths.home.join(".claude").join("settings.local.json"));
@@ -560,7 +576,7 @@ pub fn diagnose(paths: &Paths) -> Result<Report> {
     }
 
     let (log_locations, legacy_log_dirs) = log_state(paths);
-    let transcript_retention = crate::retention::effective(&paths.home);
+    let transcript_retention = crate::retention::effective(&paths.home, projects);
 
     Ok(Report {
         statusline,

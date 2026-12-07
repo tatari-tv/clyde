@@ -19,13 +19,14 @@ pub const FALLBACK_STAGE_AFTER_DAYS: u64 = 7;
 /// It lets a hermetic test, or a host whose managed settings live elsewhere, choose the directory.
 pub const MANAGED_SETTINGS_DIR_ENV: &str = "CLYDE_MANAGED_SETTINGS_DIR";
 
-/// The effective retention for the machine: managed settings (`$CLYDE_MANAGED_SETTINGS_DIR`, else
-/// `/etc/claude-code`), else `<home>/.claude/settings.json`, else Claude Code's default.
-pub fn effective(home: &Path) -> Retention {
+/// The shortest retention window on the machine (see [`resolve`]): managed settings
+/// (`$CLYDE_MANAGED_SETTINGS_DIR`, else `/etc/claude-code`), else the shortest of
+/// `<home>/.claude/settings.json` and every project in `projects`, else Claude Code's default.
+pub fn effective(home: &Path, projects: &[PathBuf]) -> Retention {
     let managed = std::env::var_os(MANAGED_SETTINGS_DIR_ENV)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(MANAGED_SETTINGS_DIR));
-    resolve(&managed, &home.join(".claude").join("settings.json"))
+    resolve(&managed, &home.join(".claude").join("settings.json"), projects)
 }
 
 /// The staging cutoff when retention cannot be resolved at all (no home dir to read settings
@@ -84,14 +85,20 @@ impl Retention {
     }
 }
 
-/// Resolve the effective `cleanupPeriodDays`: the managed tier under `managed_dir` if any of its
-/// files sets the key, else `user`, else Claude Code's default.
+/// Resolve the shortest `cleanupPeriodDays` in force anywhere on the machine: the managed tier
+/// under `managed_dir` if any of its files sets the key (it beats every other file), else the
+/// shortest of `user` and each project's own window.
 ///
-/// Project-scoped files (`.claude/settings{,.local}.json`) are not checked: they vary per repo,
-/// and `doctor` reports on the machine. `user` is `~/.claude/settings.json`, not
-/// `$CLAUDE_CONFIG_DIR`: clyde reads transcripts from `~/.claude` everywhere, so following the
-/// variable here alone would report on a directory the catalog never sees.
-pub fn resolve(managed_dir: &Path, user: &Path) -> Retention {
+/// Projects count because Claude Code accepts the key in any settings file and ranks project files
+/// (`.claude/settings.local.json`, then `.claude/settings.json`) above the user file, so one repo
+/// can set a window far shorter than `~/.claude/settings.json`. Staging must beat the shortest
+/// window, not the user's: a 14d project under a 365d user file would otherwise lose sessions. An
+/// Invalid or Unreadable file anywhere wins, so a broken file fails toward staging early.
+///
+/// `user` is `~/.claude/settings.json`, not `$CLAUDE_CONFIG_DIR`: clyde reads transcripts from
+/// `~/.claude` everywhere, so following the variable here alone would report on a directory the
+/// catalog never sees.
+pub fn resolve(managed_dir: &Path, user: &Path, projects: &[PathBuf]) -> Retention {
     let mut managed = None;
     for file in managed_files(managed_dir) {
         match file_retention(&file) {
@@ -100,7 +107,32 @@ pub fn resolve(managed_dir: &Path, user: &Path) -> Retention {
             None => {}
         }
     }
-    managed.unwrap_or_else(|| file_retention(user).unwrap_or(Retention::Default))
+    if let Some(managed) = managed {
+        return managed;
+    }
+    let user = file_retention(user).unwrap_or(Retention::Default);
+    projects
+        .iter()
+        .filter_map(|dir| project_retention(dir))
+        .fold(user, shorter)
+}
+
+/// A project's own window, `None` when neither of its files sets the key (the user window applies).
+/// The local file beats the shared one, as in Claude Code's precedence.
+fn project_retention(dir: &Path) -> Option<Retention> {
+    let claude = dir.join(".claude");
+    file_retention(&claude.join("settings.local.json")).or_else(|| file_retention(&claude.join("settings.json")))
+}
+
+/// The window staging must beat of the two: an unknown one (Invalid/Unreadable) always, else the
+/// fewer days. A tie keeps `a`.
+fn shorter(a: Retention, b: Retention) -> Retention {
+    match (a.days(), b.days()) {
+        (None, _) => a,
+        (_, None) => b,
+        (Some(x), Some(y)) if y < x => b,
+        _ => a,
+    }
 }
 
 /// The managed files in Claude Code's merge order: `managed-settings.json`, then every non-hidden
@@ -140,6 +172,12 @@ fn file_retention(file: &Path) -> Option<Retention> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => return unreadable(e.to_string()),
     };
+    // An empty file sets nothing: Claude Code starts normally with a 0-byte settings file (one sits
+    // read-only at a project root on a host this was measured on), so it is not a parse failure.
+    if text.trim().is_empty() {
+        debug!("file_retention: {} is empty", file.display());
+        return None;
+    }
     let json = match serde_json::from_str::<serde_json::Value>(&text) {
         Ok(serde_json::Value::Object(map)) => map,
         Ok(_) => return unreadable("not a JSON object".to_string()),

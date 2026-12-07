@@ -420,8 +420,11 @@ Two operational notes:
 1. **Run `clyde session reindex` on a timer so staging beats the TTL.** `reindex` stages every
    transcript idle for Claude Code's `cleanupPeriodDays` less 7 days, before pricing, so a durable
    copy exists before Claude Code can reap it and no copy is made of a session the TTL is nowhere
-   near (30d default -> staged after 23d idle; 365d -> after 358d). The window is read from the
-   managed settings under `/etc/claude-code`, else `~/.claude/settings.json`; when it is unreadable,
+   near (30d default -> staged after 23d idle; 365d -> after 358d). The window is the managed
+   settings under `/etc/claude-code` (`CLYDE_MANAGED_SETTINGS_DIR` overrides the path) when they set
+   it, else the SHORTEST of `~/.claude/settings.json` and every cataloged project's
+   `.claude/settings{,.local}.json`: Claude Code honors the key in project files too, so one repo can
+   set a shorter window than the user file. When any of those files is unreadable or invalid,
    staging falls back to 7d. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that
    does this every 6h, and `clyde doctor` reports whether that timer is present and the cutoff in
    force. Without it, sessions keep aging into the permanently-unpriceable state. `clyde session

@@ -573,7 +573,7 @@ fn cmd_reindex(db: &Db, args: ReindexArgs) -> Result<()> {
     // The cutoff follows Claude Code's `cleanupPeriodDays` (see `staging_cutoff`), not a fixed 7d:
     // staging a session the TTL is nowhere near only duplicates a live file.
     let staged_root = session::paths::staged_dir();
-    let stage = sessions::stage_dormant(db, Some(staging_cutoff()), &staged_root)?;
+    let stage = sessions::stage_dormant(db, Some(staging_cutoff(db)), &staged_root)?;
 
     // Phase 6: after the content reindex, annotate every un-annotated session (`efficiency_json
     // IS NULL`) with its computed efficiency signals. This writes a derived read-side annotation and
@@ -712,7 +712,7 @@ fn cmd_stage(db: &Db, args: StageArgs, tz: common::DateTz) -> Result<()> {
     let dormant_before = match (args.all, args.dormant_after.as_deref()) {
         (true, _) => None,
         (false, Some(span)) => Some(sessions::parse_since(span, tz)?),
-        (false, None) => Some(staging_cutoff()),
+        (false, None) => Some(staging_cutoff(db)),
     };
     let staged_root = session::paths::staged_dir();
     let stats = sessions::stage_dormant(db, dormant_before, &staged_root)?;
@@ -721,11 +721,12 @@ fn cmd_stage(db: &Db, args: StageArgs, tz: common::DateTz) -> Result<()> {
 }
 
 /// The default staging cutoff, ONE definition shared by the reindex sweep and `clyde session stage`
-/// so the automatic and explicit paths never drift: idle for Claude Code's `cleanupPeriodDays` less
+/// so the automatic and explicit paths never drift: idle for the shortest `cleanupPeriodDays` on the
+/// machine (managed, user, or any cataloged project's settings; see [`retention::resolve`]) less
 /// [`retention::STAGE_MARGIN_DAYS`], or [`retention::FALLBACK_STAGE_AFTER_DAYS`] when the window is
 /// unreadable. Never fails: with no home dir to read settings from, retention is unknown and the
 /// fallback applies, so staging (and everything `reindex` runs after it) still happens.
-fn staging_cutoff() -> chrono::DateTime<chrono::Utc> {
+fn staging_cutoff(db: &Db) -> chrono::DateTime<chrono::Utc> {
     let now = chrono::Utc::now();
     let Some(home) = dirs::home_dir() else {
         warn!(
@@ -734,7 +735,17 @@ fn staging_cutoff() -> chrono::DateTime<chrono::Utc> {
         );
         return retention::fallback_cutoff(now);
     };
-    let retention = retention::effective(&home);
+    let projects = match db.project_dirs() {
+        Ok(projects) => projects,
+        Err(e) => {
+            warn!(
+                "staging_cutoff: could not list project dirs ({e}); staging after {}d idle",
+                retention::FALLBACK_STAGE_AFTER_DAYS
+            );
+            return retention::fallback_cutoff(now);
+        }
+    };
+    let retention = retention::effective(&home, &projects);
     let cutoff = retention.stage_cutoff(now);
     debug!(
         "staging_cutoff: retention={retention:?} stage_after_days={} cutoff={cutoff}",

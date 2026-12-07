@@ -22,7 +22,7 @@ fn retention_defaults_to_30_and_warns_when_no_file_sets_it() {
     let (managed, user) = retention_paths(dir.path());
     write_settings(&user, r#"{"model":"opus"}"#);
 
-    let r = resolve(&managed, &user);
+    let r = resolve(&managed, &user, &[]);
     assert_eq!(r, Retention::Default);
     assert_eq!(r.days(), Some(30));
     assert!(r.needs_warning());
@@ -34,7 +34,7 @@ fn retention_of_90_from_the_user_file_does_not_warn() {
     let (managed, user) = retention_paths(dir.path());
     write_settings(&user, r#"{"cleanupPeriodDays": 90}"#);
 
-    let r = resolve(&managed, &user);
+    let r = resolve(&managed, &user, &[]);
     assert_eq!(r, Retention::Set { days: 90, file: user });
     assert!(!r.needs_warning());
 }
@@ -45,7 +45,7 @@ fn retention_below_90_warns() {
     let (managed, user) = retention_paths(dir.path());
     write_settings(&user, r#"{"cleanupPeriodDays": 89}"#);
 
-    let r = resolve(&managed, &user);
+    let r = resolve(&managed, &user, &[]);
     assert_eq!(r.days(), Some(89));
     assert!(r.needs_warning());
 }
@@ -57,7 +57,7 @@ fn retention_from_the_managed_file_beats_the_user_file() {
     let main = write_settings(&managed.join("managed-settings.json"), r#"{"cleanupPeriodDays": 14}"#);
     write_settings(&user, r#"{"cleanupPeriodDays": 90}"#);
 
-    let r = resolve(&managed, &user);
+    let r = resolve(&managed, &user, &[]);
     assert_eq!(r, Retention::Set { days: 14, file: main });
     assert!(r.needs_warning());
 }
@@ -76,7 +76,7 @@ fn retention_from_a_later_managed_drop_in_replaces_an_earlier_one() {
     write_settings(&d.join("99-notes.txt"), r#"{"cleanupPeriodDays": 365}"#);
     write_settings(&user, r#"{"cleanupPeriodDays": 90}"#);
 
-    let r = resolve(&managed, &user);
+    let r = resolve(&managed, &user, &[]);
     assert_eq!(r, Retention::Set { days: 7, file: last });
     assert!(r.needs_warning());
 }
@@ -87,7 +87,7 @@ fn retention_that_is_not_a_whole_number_of_at_least_one_is_invalid_and_warns() {
     let (managed, user) = retention_paths(dir.path());
     for raw in [r#"0"#, r#""90""#, r#"-5"#, r#"1.5"#] {
         write_settings(&user, &format!(r#"{{"cleanupPeriodDays": {raw}}}"#));
-        let r = resolve(&managed, &user);
+        let r = resolve(&managed, &user, &[]);
         assert_eq!(
             r,
             Retention::Invalid {
@@ -107,7 +107,7 @@ fn an_unparseable_managed_file_is_reported_not_skipped_for_the_user_value() {
     let broken = write_settings(&managed.join("managed-settings.json"), "{not json");
     write_settings(&user, r#"{"cleanupPeriodDays": 120}"#);
 
-    let r = resolve(&managed, &user);
+    let r = resolve(&managed, &user, &[]);
     assert!(
         matches!(&r, Retention::Unreadable { file, .. } if *file == broken),
         "got {r:?}"
@@ -123,7 +123,7 @@ fn an_unparseable_managed_drop_in_is_reported() {
     write_settings(&managed.join("managed-settings.json"), r#"{"cleanupPeriodDays": 120}"#);
     let broken = write_settings(&managed.join("managed-settings.d").join("10-x.json"), "[1, 2]");
 
-    let r = resolve(&managed, &user);
+    let r = resolve(&managed, &user, &[]);
     assert!(
         matches!(&r, Retention::Unreadable { file, .. } if *file == broken),
         "got {r:?}"
@@ -136,7 +136,7 @@ fn an_unparseable_user_file_is_reported() {
     let (managed, user) = retention_paths(dir.path());
     write_settings(&user, "{not json");
 
-    let r = resolve(&managed, &user);
+    let r = resolve(&managed, &user, &[]);
     assert!(
         matches!(&r, Retention::Unreadable { file, .. } if *file == user),
         "got {r:?}"
@@ -194,4 +194,95 @@ fn stage_cutoff_is_now_less_the_stage_after_span() {
 fn a_window_too_large_for_chrono_stages_nothing() {
     let now = Utc::now();
     assert_eq!(set(u64::MAX).stage_cutoff(now), DateTime::<Utc>::MIN_UTC);
+}
+
+/// A project dir under `root` whose `.claude/<file>` sets `body`.
+fn project(root: &Path, name: &str, file: &str, body: &str) -> std::path::PathBuf {
+    let dir = root.join(name);
+    write_settings(&dir.join(".claude").join(file), body);
+    dir
+}
+
+#[test]
+fn a_project_window_shorter_than_the_user_window_wins() {
+    let dir = TempDir::new().unwrap();
+    let (managed, user) = retention_paths(dir.path());
+    write_settings(&user, r#"{"cleanupPeriodDays": 365}"#);
+    let short = project(dir.path(), "short", "settings.json", r#"{"cleanupPeriodDays": 14}"#);
+    let long = project(dir.path(), "long", "settings.json", r#"{"cleanupPeriodDays": 400}"#);
+    let unset = project(dir.path(), "unset", "settings.json", r#"{"model":"opus"}"#);
+    let missing = dir.path().join("gone");
+
+    let r = resolve(&managed, &user, &[long, short.clone(), unset, missing]);
+    assert_eq!(
+        r,
+        Retention::Set {
+            days: 14,
+            file: short.join(".claude").join("settings.json")
+        }
+    );
+}
+
+#[test]
+fn a_project_window_never_lengthens_the_user_window() {
+    let dir = TempDir::new().unwrap();
+    let (managed, user) = retention_paths(dir.path());
+    write_settings(&user, r#"{"cleanupPeriodDays": 90}"#);
+    let long = project(dir.path(), "long", "settings.json", r#"{"cleanupPeriodDays": 400}"#);
+
+    let r = resolve(&managed, &user, &[long]);
+    assert_eq!(r, Retention::Set { days: 90, file: user });
+}
+
+#[test]
+fn a_project_local_file_beats_its_shared_file() {
+    let dir = TempDir::new().unwrap();
+    let (managed, user) = retention_paths(dir.path());
+    write_settings(&user, r#"{"cleanupPeriodDays": 365}"#);
+    let p = project(dir.path(), "p", "settings.json", r#"{"cleanupPeriodDays": 14}"#);
+    let local = write_settings(
+        &p.join(".claude").join("settings.local.json"),
+        r#"{"cleanupPeriodDays": 60}"#,
+    );
+
+    let r = resolve(&managed, &user, &[p]);
+    assert_eq!(r, Retention::Set { days: 60, file: local });
+}
+
+#[test]
+fn managed_retention_ignores_project_windows() {
+    let dir = TempDir::new().unwrap();
+    let (managed, user) = retention_paths(dir.path());
+    let main = write_settings(&managed.join("managed-settings.json"), r#"{"cleanupPeriodDays": 120}"#);
+    let short = project(dir.path(), "short", "settings.json", r#"{"cleanupPeriodDays": 14}"#);
+
+    let r = resolve(&managed, &user, &[short]);
+    assert_eq!(r, Retention::Set { days: 120, file: main });
+}
+
+#[test]
+fn a_broken_project_file_makes_the_window_unknown() {
+    let dir = TempDir::new().unwrap();
+    let (managed, user) = retention_paths(dir.path());
+    write_settings(&user, r#"{"cleanupPeriodDays": 365}"#);
+    let broken = project(dir.path(), "broken", "settings.json", "{not json");
+    let short = project(dir.path(), "short", "settings.json", r#"{"cleanupPeriodDays": 14}"#);
+
+    let r = resolve(&managed, &user, &[broken.clone(), short]);
+    assert!(
+        matches!(&r, Retention::Unreadable { file, .. } if *file == broken.join(".claude").join("settings.json")),
+        "got {r:?}"
+    );
+    assert_eq!(r.stage_after_days(), FALLBACK_STAGE_AFTER_DAYS);
+}
+
+#[test]
+fn an_empty_settings_file_sets_nothing() {
+    let dir = TempDir::new().unwrap();
+    let (managed, user) = retention_paths(dir.path());
+    write_settings(&user, r#"{"cleanupPeriodDays": 365}"#);
+    let empty = project(dir.path(), "empty", "settings.json", "");
+
+    let r = resolve(&managed, &user, &[empty]);
+    assert_eq!(r, Retention::Set { days: 365, file: user });
 }

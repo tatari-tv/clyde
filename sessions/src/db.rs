@@ -634,6 +634,19 @@ impl Db {
         Ok(n > 0)
     }
 
+    /// Every distinct session cwd still on disk, archived rows included. Claude Code reads
+    /// `cleanupPeriodDays` from a project's `.claude/settings{,.local}.json`, and a project whose
+    /// sessions were all reaped can still hold the file that sets the window.
+    pub fn project_dirs(&self) -> Result<Vec<PathBuf>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT cwd FROM sessions WHERE cwd IS NOT NULL")?;
+        let cwds: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let on_disk: Vec<PathBuf> = cwds.into_iter().map(PathBuf::from).filter(|p| p.is_dir()).collect();
+        debug!("Db::project_dirs: {} distinct cwds still on disk", on_disk.len());
+        Ok(on_disk)
+    }
+
     /// Non-archived sessions eligible for staging: all of them when `dormant_before` is `None`, else
     /// only those whose [`SessionRecord::dormancy_at`] is at or before the cutoff.
     ///
