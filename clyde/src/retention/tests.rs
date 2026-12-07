@@ -331,3 +331,24 @@ fn settings_dirs_treat_a_worktree_git_file_as_the_root() {
 
     assert_eq!(settings_dirs([sub.clone()]), vec![wt, sub]);
 }
+
+#[test]
+fn a_broken_file_never_hides_a_known_window_shorter_than_the_fallback() {
+    let dir = TempDir::new().unwrap();
+    let (managed, user) = retention_paths(dir.path());
+    write_settings(&user, r#"{"cleanupPeriodDays": 365}"#);
+    let broken = project(dir.path(), "broken", "settings.json", "{not json");
+    let tiny = project(dir.path(), "tiny", "settings.local.json", r#"{"cleanupPeriodDays": 3}"#);
+
+    for order in [[broken.clone(), tiny.clone()], [tiny.clone(), broken.clone()]] {
+        let r = resolve(&managed, &user, &order);
+        assert_eq!(
+            r,
+            Retention::Set {
+                days: 3,
+                file: tiny.join(".claude").join("settings.local.json")
+            }
+        );
+        assert_eq!(r.stage_after_days(), 1);
+    }
+}

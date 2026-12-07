@@ -152,7 +152,8 @@ impl Retention {
 /// (`.claude/settings.local.json`, then `.claude/settings.json`) above the user file, so one repo
 /// can set a window far shorter than `~/.claude/settings.json`. Staging must beat the shortest
 /// window, not the user's: a 14d project under a 365d user file would otherwise lose sessions. An
-/// Invalid or Unreadable file anywhere wins, so a broken file fails toward staging early.
+/// Invalid or Unreadable file anywhere counts as the 7d fallback, so a broken file fails toward
+/// staging early without hiding a known window shorter than that.
 ///
 /// `user` is `~/.claude/settings.json`, not `$CLAUDE_CONFIG_DIR`: clyde reads transcripts from
 /// `~/.claude` everywhere, so following the variable here alone would report on a directory the
@@ -183,15 +184,12 @@ fn project_retention(dir: &Path) -> Option<Retention> {
     file_retention(&claude.join("settings.local.json")).or_else(|| file_retention(&claude.join("settings.json")))
 }
 
-/// The window staging must beat of the two: an unknown one (Invalid/Unreadable) always, else the
-/// fewer days. A tie keeps `a`.
+/// The window staging must beat of the two: the one that stages sooner by
+/// [`Retention::stage_after_days`]. An unknown window (Invalid/Unreadable) counts as the 7d
+/// fallback, so it wins over a long known window but never over a known one shorter than that.
+/// A tie keeps `a`.
 fn shorter(a: Retention, b: Retention) -> Retention {
-    match (a.days(), b.days()) {
-        (None, _) => a,
-        (_, None) => b,
-        (Some(x), Some(y)) if y < x => b,
-        _ => a,
-    }
+    if b.stage_after_days() < a.stage_after_days() { b } else { a }
 }
 
 /// The managed files in Claude Code's merge order: `managed-settings.json`, then every non-hidden
