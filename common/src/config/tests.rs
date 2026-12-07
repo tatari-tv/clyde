@@ -296,6 +296,34 @@ fn load_from_rejects_malformed_reindex_on_start() {
 }
 
 #[test]
+fn stage_on_reindex_defaults_on_and_honors_override() {
+    assert!(
+        Config::default().stage_on_reindex(),
+        "stage-on-reindex must default to true"
+    );
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("clyde.yml");
+    assert!(load_from(&path).unwrap().stage_on_reindex());
+
+    std::fs::write(&path, "stage-on-reindex: false\n").unwrap();
+    let cfg = load_from(&path).unwrap();
+    assert!(!cfg.stage_on_reindex(), "stage-on-reindex override to false must stick");
+    assert!(cfg.reindex_on_start(), "other defaults must be untouched");
+}
+
+#[test]
+fn load_from_rejects_malformed_stage_on_reindex() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("clyde.yml");
+    std::fs::write(&path, "stage-on-reindex: maybe\n").unwrap();
+    assert!(
+        load_from(&path).is_err(),
+        "a non-bool stage-on-reindex must fail to parse"
+    );
+}
+
+#[test]
 fn efficiency_defaults_when_absent() {
     // A from-scratch default and a missing file must agree on every efficiency threshold. (Guards
     // the hand-written `impl Default for EfficiencyConfig` against the derived-zero-value footgun:
@@ -854,6 +882,7 @@ const SUPPORTED_CONFIG_KEYS: &[&str] = &[
     "slot-max-output-tokens",
     "projects-dir",
     "reindex-on-start",
+    "stage-on-reindex",
     "efficiency",
     "cache-read-share-floor",
     "tool-error-rate-ceiling",

@@ -530,6 +530,30 @@ fn target_through_a_symlink_is_canonicalized() {
 }
 
 #[test]
+fn stage_on_reindex_false_skips_staging() {
+    let fx = Fixture::new();
+    let src = fx.dir("work/alpha");
+    fx.seed(SID_ALPHA, &src, "migrate the kubernetes ingress");
+    let old = SystemTime::now() - Duration::from_secs(90 * 86_400);
+    fs::File::options()
+        .write(true)
+        .open(fx.project_dir(&src).join(format!("{SID_ALPHA}.jsonl")))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let config_dir = fx.root().join("xdg-config/clyde");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("clyde.yml"), "stage-on-reindex: false\n").unwrap();
+
+    fx.reindex();
+
+    assert!(
+        !fx.root().join("xdg-data/clyde/staged").join(SID_ALPHA).exists(),
+        "a dormant session must not be staged when stage-on-reindex is false"
+    );
+}
+
+#[test]
 fn staged_copy_is_refreshed_with_the_moved_transcript() {
     let fx = Fixture::new();
     let src = fx.dir("work/alpha");

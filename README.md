@@ -344,6 +344,8 @@ projects-dir: ~/.claude/projects   # where transcripts live (default)
 reindex-on-start: true             # one-shot incremental reindex at startup (default)
 ```
 
+`clyde session reindex` also copies dormant transcripts into the staged root so a session survives Claude Code's retention cleanup. With long retention (`cleanupPeriodDays`) that copy only duplicates live files, so set `stage-on-reindex: false` in `clyde.yml` to skip it. `clyde session stage` still stages on demand.
+
 ## Resuming sessions
 
 `clyde session resume <id>` opens a session in the directory it originally ran in, in one step -

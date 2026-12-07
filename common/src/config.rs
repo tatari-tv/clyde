@@ -421,6 +421,9 @@ pub struct Config {
     /// replaces the old `session serve --no-reindex` flag.
     #[serde(default = "default_reindex_on_start")]
     reindex_on_start: bool,
+    /// Off where long retention duplicates files.
+    #[serde(default = "default_stage_on_reindex")]
+    stage_on_reindex: bool,
     /// Thresholds `clyde efficiency` scores a session against. Absent -> all-defaults.
     #[serde(default)]
     efficiency: EfficiencyConfig,
@@ -586,6 +589,7 @@ impl Default for Config {
             render: RenderConfig::default(),
             projects_dir: None,
             reindex_on_start: default_reindex_on_start(),
+            stage_on_reindex: default_stage_on_reindex(),
             efficiency: EfficiencyConfig::default(),
             repo_root: RemovedKey,
             repo_roots: default_repo_roots(),
@@ -740,6 +744,10 @@ fn default_reindex_on_start() -> bool {
     true
 }
 
+fn default_stage_on_reindex() -> bool {
+    true
+}
+
 /// The platform default projects root when `projects-dir` is unset: `~/.claude/projects`.
 /// `dirs::home_dir()` is correct on every platform, and this is a Claude-owned path (not a clyde
 /// XDG path). Mirrors `session::paths::claude_projects_dir`; `common` cannot depend on the
@@ -815,6 +823,10 @@ impl Config {
     /// Whether `clyde mcp serve` runs a one-shot incremental reindex at startup (default `true`).
     pub fn reindex_on_start(&self) -> bool {
         self.reindex_on_start
+    }
+
+    pub fn stage_on_reindex(&self) -> bool {
+        self.stage_on_reindex
     }
 
     /// The `efficiency:` scoring thresholds (all-defaults when the section is absent).

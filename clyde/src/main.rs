@@ -570,7 +570,11 @@ fn cmd_reindex(db: &Db, args: ReindexArgs) -> Result<()> {
     // idempotent: `copy_if_newer` compares mtimes, so a second sweep is one stat per candidate.
     let staged_root = session::paths::staged_dir();
     let dormant_before = sessions::parse_since(cli::DEFAULT_STAGE_DORMANT_AFTER, cfg.date_tz())?;
-    let stage = sessions::stage_dormant(db, Some(dormant_before), &staged_root)?;
+    let stage = if cfg.stage_on_reindex() {
+        sessions::stage_dormant(db, Some(dormant_before), &staged_root)?
+    } else {
+        sessions::StageStats::default()
+    };
 
     // Phase 6: after the content reindex, annotate every un-annotated session (`efficiency_json
     // IS NULL`) with its computed efficiency signals. This writes a derived read-side annotation and

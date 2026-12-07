@@ -54,6 +54,11 @@
 # reindex would delay the MCP handshake).
 # reindex-on-start: true
 
+# Whether `clyde session reindex` copies dormant transcripts into the staged root (default true).
+# Set false where Claude Code retention is long and the copy only duplicates live files.
+# `clyde session stage` still stages on demand.
+# stage-on-reindex: true
+
 # --- repo attribution / work-scope classification ---------------------------------
 
 # Where <org>/<repo> clones live, plural. A teammate running more than one clone tree (e.g.
