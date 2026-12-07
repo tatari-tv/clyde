@@ -115,14 +115,31 @@ impl Fixture {
         cmd
     }
 
-    fn reindex(&self) {
-        let out = self
-            .clyde()
+    fn reindex_output(&self) -> Output {
+        self.clyde()
             .args(["session", "reindex", "--projects-dir"])
             .arg(&self.projects)
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn reindex(&self) {
+        let out = self.reindex_output();
         assert!(out.status.success(), "reindex failed: {out:?}");
+    }
+
+    fn write_config(&self, yaml: &str) {
+        let dir = self.root().join("xdg-config/clyde");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("clyde.yml"), yaml).unwrap();
+    }
+
+    fn staged_path(&self, id: &str) -> Option<String> {
+        let conn = rusqlite::Connection::open(&self.db_path).unwrap();
+        conn.query_row("SELECT staged_path FROM sessions WHERE session_id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
     }
 
     fn path_env(&self) -> std::ffi::OsString {
@@ -541,16 +558,54 @@ fn stage_on_reindex_false_skips_staging() {
         .unwrap()
         .set_modified(old)
         .unwrap();
-    let config_dir = fx.root().join("xdg-config/clyde");
-    fs::create_dir_all(&config_dir).unwrap();
-    fs::write(config_dir.join("clyde.yml"), "stage-on-reindex: false\n").unwrap();
+    fx.write_config(&format!(
+        "stage-on-reindex: false\nprojects-dir: {}\n",
+        fx.projects.display()
+    ));
+    let staged_dir = fx.root().join("xdg-data/clyde/staged").join(SID_ALPHA);
 
-    fx.reindex();
+    let out = fx.reindex_output();
+    assert!(out.status.success(), "reindex failed: {out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(json["staging"].is_null(), "skipped staging must be null: {json}");
+    assert_eq!(fx.staged_path(SID_ALPHA), None, "the live row must exist, unstaged");
+    assert!(!staged_dir.exists());
 
+    let out = fx.clyde().args(["session", "stage"]).output().unwrap();
+    assert!(out.status.success(), "session stage failed: {out:?}");
     assert!(
-        !fx.root().join("xdg-data/clyde/staged").join(SID_ALPHA).exists(),
-        "a dormant session must not be staged when stage-on-reindex is false"
+        staged_dir.is_dir(),
+        "the session was eligible, and `session stage` must still stage it"
     );
+}
+
+#[test]
+fn stage_on_reindex_false_keeps_an_existing_staged_copy() {
+    let fx = Fixture::new();
+    let src = fx.dir("work/alpha");
+    fx.seed(SID_ALPHA, &src, "migrate the kubernetes ingress");
+    let old = SystemTime::now() - Duration::from_secs(90 * 86_400);
+    fs::File::options()
+        .write(true)
+        .open(fx.project_dir(&src).join(format!("{SID_ALPHA}.jsonl")))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let staged = fx
+        .root()
+        .join("xdg-data/clyde/staged")
+        .join(SID_ALPHA)
+        .join(format!("{SID_ALPHA}.jsonl"));
+    fx.reindex();
+    assert!(staged.is_file(), "default reindex must stage the dormant session");
+
+    fx.write_config(&format!(
+        "stage-on-reindex: false\nprojects-dir: {}\n",
+        fx.projects.display()
+    ));
+    let out = fx.reindex_output();
+    assert!(out.status.success(), "reindex failed: {out:?}");
+    assert!(staged.is_file(), "turning staging off must not delete a staged copy");
 }
 
 #[test]

@@ -571,9 +571,9 @@ fn cmd_reindex(db: &Db, args: ReindexArgs) -> Result<()> {
     let staged_root = session::paths::staged_dir();
     let dormant_before = sessions::parse_since(cli::DEFAULT_STAGE_DORMANT_AFTER, cfg.date_tz())?;
     let stage = if cfg.stage_on_reindex() {
-        sessions::stage_dormant(db, Some(dormant_before), &staged_root)?
+        Some(sessions::stage_dormant(db, Some(dormant_before), &staged_root)?)
     } else {
-        sessions::StageStats::default()
+        None
     };
 
     // Phase 6: after the content reindex, annotate every un-annotated session (`efficiency_json
@@ -596,7 +596,7 @@ fn cmd_reindex(db: &Db, args: ReindexArgs) -> Result<()> {
         sessions::resolve_repos(db, cfg.repo_roots())?
     };
     debug!("cmd_reindex: post-efficiency repo pass evaluated {reresolved} session(s)");
-    print_reindex(&stats, &stage, &eff);
+    print_reindex(&stats, stage.as_ref(), &eff);
     Ok(())
 }
 
@@ -1066,7 +1066,7 @@ fn msgs_column_width(counts: impl Iterator<Item = i64>) -> usize {
 /// summary lines; piped -> ONE combined JSON object (`{"reindex": ..., "efficiency": ...}`). Emitting
 /// a single object matters: two separate `print_json` calls would concatenate two top-level JSON
 /// documents to stdout, which is not valid JSON a consumer can parse in one read.
-fn print_reindex(reindex: &ReindexStats, stage: &StageStats, eff: &efficiency::PersistStats) {
+fn print_reindex(reindex: &ReindexStats, stage: Option<&StageStats>, eff: &efficiency::PersistStats) {
     if std::io::stdout().is_terminal() {
         // `backfilled` is its own count, not folded into `upserted`: those rows' transcripts did not
         // change at all, only a previously-unstored parse-derived column (`activity_at`) was filled.
@@ -1089,14 +1089,17 @@ fn print_reindex(reindex: &ReindexStats, stage: &StageStats, eff: &efficiency::P
         // than a mysterious pause. A separate object in the JSON shape (a sibling of `reindex` and
         // `efficiency`) rather than folded into `ReindexStats`: `sessions::reindex` does not stage, so
         // a staging field on its own result struct would be one its producer never fills.
-        println!(
-            "{} staging: considered {}, staged {}, up-to-date {} ({} files copied)",
-            "✓".green(),
-            stage.considered,
-            stage.staged,
-            stage.up_to_date,
-            stage.files_copied,
-        );
+        match stage {
+            Some(stage) => println!(
+                "{} staging: considered {}, staged {}, up-to-date {} ({} files copied)",
+                "✓".green(),
+                stage.considered,
+                stage.staged,
+                stage.up_to_date,
+                stage.files_copied,
+            ),
+            None => println!("{} staging: skipped (stage-on-reindex: false)", "✓".green()),
+        }
         // `unpriced` is printed unconditionally for the same reason `unrecoverable` is: it is a
         // standing ledger line, and a count that appears only when non-zero reads as an error rather
         // than as accounting. A non-zero value names sessions whose stored `cost_usd` is LOW because

@@ -344,7 +344,7 @@ projects-dir: ~/.claude/projects   # where transcripts live (default)
 reindex-on-start: true             # one-shot incremental reindex at startup (default)
 ```
 
-`clyde session reindex` also copies dormant transcripts into the staged root so a session survives Claude Code's retention cleanup. With long retention (`cleanupPeriodDays`) that copy only duplicates live files, so set `stage-on-reindex: false` in `clyde.yml` to skip it. `clyde session stage` still stages on demand.
+`clyde session reindex` also copies dormant transcripts into the staged root so a session survives Claude Code's retention cleanup. Set `stage-on-reindex: false` in `clyde.yml` to turn this automatic backup off, for example when `cleanupPeriodDays` is long and the copy mostly duplicates live files. With it off, a session whose live transcript is later removed has no staged copy (and an older staged copy can lag a session that kept growing), so clyde can no longer price, export or read it. `clyde session stage` still stages on demand. Older clyde binaries reject the unknown key, so upgrade before adding it.
 
 ## Resuming sessions
 
@@ -412,7 +412,7 @@ nothing.
 
 Two operational notes:
 
-1. **Run `clyde session reindex` on a timer so staging beats the TTL.** `reindex` stages every
+1. **Run `clyde session reindex` on a timer so staging beats the TTL** (unless `stage-on-reindex` is `false`, which turns that backup off). `reindex` stages every
    dormant (>=7d idle) transcript before pricing, so a durable copy exists before Claude Code can
    reap it. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that does this every
    6h, and `clyde doctor` reports whether that timer is present. Without it, sessions keep aging
