@@ -286,3 +286,23 @@ fn an_empty_settings_file_sets_nothing() {
     let r = resolve(&managed, &user, &[empty]);
     assert_eq!(r, Retention::Set { days: 365, file: user });
 }
+
+#[test]
+fn clone_dirs_lists_org_repo_dirs_under_each_root() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("repos");
+    fs::create_dir_all(root.join("acme").join("api")).unwrap();
+    fs::create_dir_all(root.join("acme").join("web").join("src")).unwrap();
+    fs::create_dir_all(root.join("me").join("dots")).unwrap();
+    fs::write(root.join("acme").join("notes.txt"), "not a dir").unwrap();
+
+    let got = clone_dirs(&[root.clone(), dir.path().join("missing")]);
+    assert_eq!(
+        got,
+        vec![
+            root.join("acme").join("api"),
+            root.join("acme").join("web"),
+            root.join("me").join("dots"),
+        ]
+    );
+}

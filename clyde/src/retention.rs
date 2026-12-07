@@ -29,6 +29,31 @@ pub fn effective(home: &Path, projects: &[PathBuf]) -> Retention {
     resolve(&managed, &home.join(".claude").join("settings.json"), projects)
 }
 
+/// Every `<root>/<org>/<repo>` clone under `roots` (clyde's `repo-roots` layout). A fresh clone
+/// whose `.claude/settings.json` sets a short window counts before its first session is cataloged,
+/// so Claude Code's sweep from that clone's first session cannot beat staging to sessions it reaps.
+pub fn clone_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
+    fn subdirs(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    let mut dirs: Vec<PathBuf> = roots
+        .iter()
+        .flat_map(|root| subdirs(root))
+        .flat_map(|org| subdirs(&org))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    debug!("clone_dirs: {} clone dirs under {} root(s)", dirs.len(), roots.len());
+    dirs
+}
+
 /// The staging cutoff when retention cannot be resolved at all (no home dir to read settings
 /// from): idle [`FALLBACK_STAGE_AFTER_DAYS`], the same as an unreadable settings file.
 pub fn fallback_cutoff(now: DateTime<Utc>) -> DateTime<Utc> {

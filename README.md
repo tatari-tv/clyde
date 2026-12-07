@@ -422,9 +422,11 @@ Two operational notes:
    copy exists before Claude Code can reap it and no copy is made of a session the TTL is nowhere
    near (30d default -> staged after 23d idle; 365d -> after 358d). The window is the managed
    settings under `/etc/claude-code` (`CLYDE_MANAGED_SETTINGS_DIR` overrides the path) when they set
-   it, else the SHORTEST of `~/.claude/settings.json` and every cataloged project's
-   `.claude/settings{,.local}.json`: Claude Code honors the key in project files too, so one repo can
-   set a shorter window than the user file. When any of those files is unreadable or invalid,
+   it, else the SHORTEST of `~/.claude/settings.json` and the `.claude/settings{,.local}.json` of
+   every cataloged session dir and every `<org>/<repo>` clone under `repo-roots`: Claude Code honors
+   the key in project files too, so one repo can set a shorter window than the user file, even a
+   fresh clone that has no sessions yet. A project outside both is not seen until its first session
+   is reindexed. When any of those files is unreadable or invalid,
    staging falls back to 7d. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that
    does this every 6h, and `clyde doctor` reports whether that timer is present and the cutoff in
    force. Without it, sessions keep aging into the permanently-unpriceable state. `clyde session

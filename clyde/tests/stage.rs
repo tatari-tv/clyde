@@ -169,3 +169,26 @@ fn a_project_window_shorter_than_the_user_window_drives_staging() {
         "the session's own project sets 30d -> stage after 23d despite 365d user"
     );
 }
+
+#[test]
+fn a_fresh_clone_with_no_sessions_still_shortens_the_window() {
+    let fx = Fixture::new();
+    fx.retention(365);
+    fx.seed(30);
+    let clone = fx.root().join("repos/acme/fresh/.claude");
+    fs::create_dir_all(&clone).unwrap();
+    fs::write(clone.join("settings.json"), r#"{"cleanupPeriodDays": 30}"#).unwrap();
+    let config = fx.root().join("xdg-config/clyde");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("clyde.yml"),
+        format!("repo-roots:\n  - {}\n", fx.root().join("repos").display()),
+    )
+    .unwrap();
+
+    fx.clyde(&["session", "reindex"]);
+    assert!(
+        fx.staged(),
+        "a clone under repo-roots sets 30d before any session runs there -> stage after 23d"
+    );
+}
