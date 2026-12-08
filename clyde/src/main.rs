@@ -725,28 +725,27 @@ fn cmd_stage(db: &Db, args: StageArgs, cfg: &common::config::Config) -> Result<(
 /// machine (managed, user, or the settings of any cataloged project or clone under `repo-roots`;
 /// see [`retention::resolve`]) less
 /// [`retention::STAGE_MARGIN_DAYS`], or [`retention::FALLBACK_STAGE_AFTER_DAYS`] when the window is
-/// unreadable. Never fails: with no home dir to read settings from, retention is unknown and the
-/// fallback applies, so staging (and everything `reindex` runs after it) still happens.
+/// unreadable. Never fails: with no home dir there is no user file, and with no catalog the window
+/// comes from the files that can be read, capped at the fallback
+/// ([`retention::catalog_unreadable_cutoff`]), so staging (and everything `reindex` runs after it)
+/// still happens.
 fn staging_cutoff(db: &Db, repo_roots: &[PathBuf]) -> chrono::DateTime<chrono::Utc> {
     let now = chrono::Utc::now();
-    let Some(home) = dirs::home_dir() else {
-        warn!(
-            "staging_cutoff: no home dir, retention unknown; staging after {}d idle",
-            retention::FALLBACK_STAGE_AFTER_DAYS
-        );
-        return retention::fallback_cutoff(now);
-    };
+    let home = dirs::home_dir();
+    if home.is_none() {
+        warn!("staging_cutoff: no home dir, so no user settings file; using managed and project settings");
+    }
     let projects = match retention::project_dirs(db, repo_roots) {
         Ok(projects) => projects,
         Err(e) => {
             warn!(
-                "staging_cutoff: could not list project dirs ({e}); staging after {}d idle",
+                "staging_cutoff: could not list project dirs ({e}); staging on the readable settings, at most {}d idle",
                 retention::FALLBACK_STAGE_AFTER_DAYS
             );
-            return retention::fallback_cutoff(now);
+            return retention::catalog_unreadable_cutoff(home.as_deref(), repo_roots, now);
         }
     };
-    let retention = retention::effective(&home, &projects);
+    let retention = retention::effective(home.as_deref(), &projects);
     let cutoff = retention.stage_cutoff(now);
     debug!(
         "staging_cutoff: retention={retention:?} stage_after_days={} cutoff={cutoff}",

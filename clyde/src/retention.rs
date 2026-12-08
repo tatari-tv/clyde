@@ -22,11 +22,38 @@ pub const MANAGED_SETTINGS_DIR_ENV: &str = "CLYDE_MANAGED_SETTINGS_DIR";
 /// The shortest retention window on the machine (see [`resolve`]): managed settings
 /// (`$CLYDE_MANAGED_SETTINGS_DIR`, else `/etc/claude-code`), else the shortest of
 /// `<home>/.claude/settings.json` and every project in `projects`, else Claude Code's default.
-pub fn effective(home: &Path, projects: &[PathBuf]) -> Retention {
-    let managed = std::env::var_os(MANAGED_SETTINGS_DIR_ENV)
+/// With no home dir there is no user file, but the managed and project files still count.
+pub fn effective(home: Option<&Path>, projects: &[PathBuf]) -> Retention {
+    effective_in(&managed_dir(), home, projects)
+}
+
+fn managed_dir() -> PathBuf {
+    std::env::var_os(MANAGED_SETTINGS_DIR_ENV)
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(MANAGED_SETTINGS_DIR));
-    resolve(&managed, &home.join(".claude").join("settings.json"), projects)
+        .unwrap_or_else(|| PathBuf::from(MANAGED_SETTINGS_DIR))
+}
+
+fn effective_in(managed: &Path, home: Option<&Path>, projects: &[PathBuf]) -> Retention {
+    let user = home.map(|h| h.join(".claude").join("settings.json"));
+    resolve(managed, user.as_deref(), projects)
+}
+
+/// The staging cutoff when the catalog cannot be read: the window from every file that CAN be
+/// read (managed, user, the clones under `repo_roots`), capped at the 7d fallback, since an
+/// unread cataloged project may set a shorter window. A readable window that stages sooner than
+/// the fallback still wins, as in [`resolve`].
+pub fn catalog_unreadable_cutoff(home: Option<&Path>, repo_roots: &[PathBuf], now: DateTime<Utc>) -> DateTime<Utc> {
+    catalog_unreadable_cutoff_in(&managed_dir(), home, repo_roots, now)
+}
+
+fn catalog_unreadable_cutoff_in(
+    managed: &Path,
+    home: Option<&Path>,
+    repo_roots: &[PathBuf],
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let readable = effective_in(managed, home, &settings_dirs(clone_dirs(repo_roots)));
+    cutoff_after(readable.catalog_unreadable_stage_after_days(), now)
 }
 
 /// Every `<root>/<org>/<repo>` clone under `roots` (clyde's `repo-roots` layout). A fresh clone
@@ -86,12 +113,6 @@ pub fn settings_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
         }
     }
     out.into_iter().collect()
-}
-
-/// The staging cutoff when retention cannot be resolved at all (no home dir to read settings
-/// from): idle [`FALLBACK_STAGE_AFTER_DAYS`], the same as an unreadable settings file.
-pub fn fallback_cutoff(now: DateTime<Utc>) -> DateTime<Utc> {
-    cutoff_after(FALLBACK_STAGE_AFTER_DAYS, now)
 }
 
 /// `now` less `days`. A span too large for `chrono` is one Claude Code never reaps, so nothing is
@@ -158,7 +179,7 @@ impl Retention {
 /// `user` is `~/.claude/settings.json`, not `$CLAUDE_CONFIG_DIR`: clyde reads transcripts from
 /// `~/.claude` everywhere, so following the variable here alone would report on a directory the
 /// catalog never sees.
-pub fn resolve(managed_dir: &Path, user: &Path, projects: &[PathBuf]) -> Retention {
+pub fn resolve(managed_dir: &Path, user: Option<&Path>, projects: &[PathBuf]) -> Retention {
     let mut managed = None;
     for file in managed_files(managed_dir) {
         match file_retention(&file) {
@@ -170,7 +191,7 @@ pub fn resolve(managed_dir: &Path, user: &Path, projects: &[PathBuf]) -> Retenti
     if let Some(managed) = managed {
         return managed;
     }
-    let user = file_retention(user).unwrap_or(Retention::Default);
+    let user = user.and_then(file_retention).unwrap_or(Retention::Default);
     projects
         .iter()
         .filter_map(|dir| project_retention(dir))
@@ -178,10 +199,20 @@ pub fn resolve(managed_dir: &Path, user: &Path, projects: &[PathBuf]) -> Retenti
 }
 
 /// A project's own window, `None` when neither of its files sets the key (the user window applies).
-/// The local file beats the shared one, as in Claude Code's precedence.
+/// A valid local file beats the shared one, as in Claude Code's precedence. A broken local file
+/// does not: its window is unknown, so the shorter of it and the shared file's applies, and a
+/// known shared window under 7d still wins.
 fn project_retention(dir: &Path) -> Option<Retention> {
     let claude = dir.join(".claude");
-    file_retention(&claude.join("settings.local.json")).or_else(|| file_retention(&claude.join("settings.json")))
+    let local = file_retention(&claude.join("settings.local.json"));
+    if let Some(set @ Retention::Set { .. }) = local {
+        return Some(set);
+    }
+    let shared = file_retention(&claude.join("settings.json"));
+    match (local, shared) {
+        (Some(local), Some(shared)) => Some(shorter(local, shared)),
+        (local, shared) => local.or(shared),
+    }
 }
 
 /// The window staging must beat of the two: the one that stages sooner by
@@ -214,8 +245,16 @@ fn managed_files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The largest settings file read. Real ones are a few KiB; anything bigger is not a settings file.
+const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+
 /// What one settings file says about `cleanupPeriodDays`: `None` when the file is absent or does
 /// not set the key.
+///
+/// These paths come from every clone under `repo-roots`, and a repo can commit
+/// `.claude/settings.json` as a symlink to `/dev/zero` or a FIFO. Only a regular file is opened
+/// (checked before `open`, which blocks on a FIFO), and the read is capped, so no clone can wedge
+/// reindex, `session stage` or `doctor`.
 fn file_retention(file: &Path) -> Option<Retention> {
     let unreadable = |reason: String| {
         debug!("file_retention: unreadable {}: {reason}", file.display());
@@ -224,11 +263,26 @@ fn file_retention(file: &Path) -> Option<Retention> {
             reason,
         })
     };
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
+    match std::fs::metadata(file) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return unreadable("not a regular file".to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => return unreadable(e.to_string()),
-    };
+    }
+    let mut text = String::new();
+    let read = std::fs::File::open(file).and_then(|f| {
+        use std::io::Read;
+        f.take(MAX_SETTINGS_BYTES + 1).read_to_string(&mut text)
+    });
+    match read {
+        Ok(n) if n as u64 > MAX_SETTINGS_BYTES => {
+            return unreadable(format!("larger than {MAX_SETTINGS_BYTES} bytes"));
+        }
+        Ok(_) => {}
+        // Includes a file deleted between the stat and the open: unknown for this run, so staging
+        // errs early rather than late.
+        Err(e) => return unreadable(e.to_string()),
+    }
     // An empty file sets nothing: Claude Code starts normally with a 0-byte settings file (one sits
     // read-only at a project root on a host this was measured on), so it is not a parse failure.
     if text.trim().is_empty() {
@@ -264,6 +318,13 @@ impl Retention {
             Some(days) => days.saturating_sub(STAGE_MARGIN_DAYS).max(1),
             None => FALLBACK_STAGE_AFTER_DAYS,
         }
+    }
+
+    /// [`Self::stage_after_days`] when the catalog could not be read, so this window was resolved
+    /// without the cataloged projects: capped at [`FALLBACK_STAGE_AFTER_DAYS`], since an unread
+    /// project may set a shorter window.
+    pub fn catalog_unreadable_stage_after_days(&self) -> u64 {
+        self.stage_after_days().min(FALLBACK_STAGE_AFTER_DAYS)
     }
 
     /// The dormancy cutoff for staging: a session idle since at or before this instant is staged.

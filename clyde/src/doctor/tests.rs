@@ -707,7 +707,10 @@ fn staging_line_reports_the_catalog_fallback() {
         Some(&Discovery::Catalog("sessions.db: locked".to_string())),
     );
     assert!(line.contains("after 7d idle"), "{line}");
-    assert!(line.contains("catalog unreadable: sessions.db: locked"), "{line}");
+    assert!(
+        line.contains("catalog unreadable, so at most 7d: sessions.db: locked"),
+        "{line}"
+    );
 }
 
 #[test]
@@ -794,4 +797,14 @@ fn an_unreadable_catalog_keeps_the_clones_and_names_the_catalog() {
         Some(Discovery::Catalog(why)) => assert!(why.contains("sessions.db"), "{why}"),
         other => panic!("expected a catalog failure, got {other:?}"),
     }
+}
+
+#[test]
+fn staging_line_with_an_unreadable_catalog_keeps_a_shorter_readable_window() {
+    let short = crate::retention::Retention::Set {
+        days: 10,
+        file: PathBuf::from("/home/u/.claude/settings.json"),
+    };
+    let line = staging_line(&short, Some(&Discovery::Catalog("sessions.db: locked".to_string())));
+    assert!(line.contains("after 3d idle"), "{line}");
 }

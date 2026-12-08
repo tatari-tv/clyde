@@ -428,8 +428,10 @@ Two operational notes:
    session in a subdirectory): Claude Code honors
    the key in project files too, so one repo can set a shorter window than the user file, even a
    fresh clone that has no sessions yet. A project outside both is not seen until its first session
-   is reindexed. When any of those files is unreadable or invalid,
-   staging falls back to 7d. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that
+   is reindexed. When any of those files is unreadable or invalid (a settings path that is not a
+   regular file, or is over 1 MiB, counts as unreadable and is never read), it counts as 7d, so
+   staging waits at most 7d unless a readable window is shorter still. An unreadable catalog
+   does the same: the window comes from the files that can be read, capped at 7d. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that
    does this every 6h, and `clyde doctor` reports whether that timer is present and the cutoff in
    force. Without it, sessions keep aging into the permanently-unpriceable state. `clyde session
    stage` uses the same cutoff by default and remains the manual, tunable entry point

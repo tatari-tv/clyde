@@ -605,7 +605,7 @@ pub fn diagnose(paths: &Paths, projects: &[PathBuf], retention_discovery: Option
     }
 
     let (log_locations, legacy_log_dirs) = log_state(paths);
-    let transcript_retention = crate::retention::effective(&paths.home, projects);
+    let transcript_retention = crate::retention::effective(Some(&paths.home), projects);
 
     Ok(Report {
         statusline,
@@ -922,7 +922,7 @@ fn print_retention(retention: &Retention, discovery: Option<&Discovery>) {
 
 /// What staging actually does, given the window and any discovery failure. Mirrors
 /// `staging_cutoff` and the commands that call it: a config that does not load stops `reindex` and
-/// `session stage` before staging; an unreadable catalog stages on the 7d fallback.
+/// `session stage` before staging; an unreadable catalog stages on the readable window, at most 7d.
 fn staging_line(retention: &Retention, discovery: Option<&Discovery>) -> String {
     match discovery {
         Some(Discovery::Config(e)) => format!(
@@ -930,7 +930,8 @@ fn staging_line(retention: &Retention, discovery: Option<&Discovery>) -> String 
             "not running:".red()
         ),
         Some(Discovery::Catalog(e)) => format!(
-            "after {}d idle (fallback: catalog unreadable: {e})",
+            "after {}d idle (catalog unreadable, so at most {}d: {e})",
+            retention.catalog_unreadable_stage_after_days(),
             crate::retention::FALLBACK_STAGE_AFTER_DAYS
         ),
         None => {
