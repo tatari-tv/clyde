@@ -12,6 +12,7 @@ use eyre::{Context, Result};
 use log::debug;
 
 use crate::bootstrap::Paths;
+use crate::retention::{DEFAULT_CLEANUP_PERIOD_DAYS, RECOMMENDED_CLEANUP_PERIOD_DAYS, Retention};
 
 /// Entry point for `clyde doctor`. Returns the intended process exit code (0 healthy, 1 if any
 /// legacy target/state remains).
@@ -29,7 +30,8 @@ use crate::bootstrap::Paths;
 pub fn run(db_path: &Path) -> Result<i32> {
     debug!("doctor::run: db={}", db_path.display());
     let paths = Paths::from_env()?;
-    let report = diagnose(&paths)?;
+    let (projects, discovery) = retention_project_dirs(db_path);
+    let report = diagnose(&paths, &projects, discovery)?;
     print_report(&paths, &report, &reposlugs_ptns_line());
     // Config and catalog are both best-effort here. `doctor` exists to tell an operator what is
     // wrong, so it must still print everything it CAN when one source is unreadable, and say which
@@ -478,121 +480,20 @@ pub struct Report {
     /// catalog is built from. Warn-only (does NOT feed [`Report::healthy`]): a short window is a
     /// policy choice, not a broken install, but every session it reaps before staging is lost.
     pub transcript_retention: Retention,
+    /// Why the project dirs behind that window could not all be gathered, if any. Kept apart from
+    /// `transcript_retention` because it is a clyde failure, not a Claude settings file to edit, and
+    /// it changes what staging does (see [`staging_line`]).
+    pub retention_discovery: Option<Discovery>,
 }
 
-/// The `cleanupPeriodDays` floor `doctor` recommends. Claude Code's default is 30.
-pub const RECOMMENDED_CLEANUP_PERIOD_DAYS: u64 = 90;
-
-/// Claude Code's default `cleanupPeriodDays` when no settings file sets it.
-const DEFAULT_CLEANUP_PERIOD_DAYS: u64 = 30;
-
-/// Linux/WSL system directory for file-based managed settings. Managed keys beat every
-/// user/project file.
-const MANAGED_SETTINGS_DIR: &str = "/etc/claude-code";
-
-/// Where the effective `cleanupPeriodDays` came from, and its value.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Retention {
-    /// Set to a valid whole number of days in this file.
-    Set { days: u64, file: PathBuf },
-    /// No file checked sets it, so Claude Code uses its default.
-    Default,
-    /// The key is present but not a whole number >= 1; Claude Code's handling is undefined here.
-    Invalid { raw: String, file: PathBuf },
-    /// The file exists but is not a readable JSON object. Claude Code refuses to start on such a
-    /// managed file, so no value below it is effective; reporting a fallback would be a lie.
-    Unreadable { file: PathBuf, reason: String },
-}
-
-impl Retention {
-    /// The effective days, if known.
-    pub fn days(&self) -> Option<u64> {
-        match self {
-            Retention::Set { days, .. } => Some(*days),
-            Retention::Default => Some(DEFAULT_CLEANUP_PERIOD_DAYS),
-            Retention::Invalid { .. } | Retention::Unreadable { .. } => None,
-        }
-    }
-
-    /// True when the window is shorter than [`RECOMMENDED_CLEANUP_PERIOD_DAYS`] or unknowable.
-    pub fn needs_warning(&self) -> bool {
-        self.days().is_none_or(|d| d < RECOMMENDED_CLEANUP_PERIOD_DAYS)
-    }
-}
-
-/// Resolve the effective `cleanupPeriodDays`: the managed tier under `managed_dir` if any of its
-/// files sets the key, else `user`, else Claude Code's default.
-///
-/// Project-scoped files (`.claude/settings{,.local}.json`) are not checked: they vary per repo,
-/// and `doctor` reports on the machine. `user` is `~/.claude/settings.json`, not
-/// `$CLAUDE_CONFIG_DIR`: clyde reads transcripts from `~/.claude` everywhere, so following the
-/// variable here alone would report on a directory the catalog never sees.
-fn transcript_retention(managed_dir: &Path, user: &Path) -> Retention {
-    let mut managed = None;
-    for file in managed_files(managed_dir) {
-        match file_retention(&file) {
-            Some(unreadable @ Retention::Unreadable { .. }) => return unreadable,
-            Some(found) => managed = Some(found),
-            None => {}
-        }
-    }
-    managed.unwrap_or_else(|| file_retention(user).unwrap_or(Retention::Default))
-}
-
-/// The managed files in Claude Code's merge order: `managed-settings.json`, then every non-hidden
-/// `managed-settings.d/*.json` alphabetically. A later file's key replaces an earlier one's.
-fn managed_files(dir: &Path) -> Vec<PathBuf> {
-    let mut drop_ins: Vec<PathBuf> = std::fs::read_dir(dir.join("managed-settings.d"))
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "json"))
-                .filter(|p| {
-                    !p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with('.'))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    drop_ins.sort();
-    std::iter::once(dir.join("managed-settings.json"))
-        .chain(drop_ins)
-        .collect()
-}
-
-/// What one settings file says about `cleanupPeriodDays`: `None` when the file is absent or does
-/// not set the key.
-fn file_retention(file: &Path) -> Option<Retention> {
-    let unreadable = |reason: String| {
-        debug!("file_retention: unreadable {}: {reason}", file.display());
-        Some(Retention::Unreadable {
-            file: file.to_path_buf(),
-            reason,
-        })
-    };
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => return unreadable(e.to_string()),
-    };
-    let json = match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(serde_json::Value::Object(map)) => map,
-        Ok(_) => return unreadable("not a JSON object".to_string()),
-        Err(e) => return unreadable(e.to_string()),
-    };
-    let value = json.get("cleanupPeriodDays")?;
-    debug!("file_retention: {} sets {value}", file.display());
-    Some(match value.as_u64() {
-        Some(days) if days >= 1 => Retention::Set {
-            days,
-            file: file.to_path_buf(),
-        },
-        _ => Retention::Invalid {
-            raw: value.to_string(),
-            file: file.to_path_buf(),
-        },
-    })
+/// A failure gathering the project dirs whose settings feed the retention window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Discovery {
+    /// `clyde.yml` does not load. `reindex` and `session stage` load it first and fail, so no
+    /// staging runs at all until it is fixed.
+    Config(String),
+    /// The catalog cannot be read. Staging runs, but on the 7d fallback.
+    Catalog(String),
 }
 
 impl Report {
@@ -616,8 +517,38 @@ impl Report {
     }
 }
 
+/// The project dirs whose settings feed the retention window, gathered exactly as staging gathers
+/// them ([`crate::retention::project_dirs`]), plus why any source could not be read. A failed
+/// source never fakes a Claude settings file: the window is still resolved from what could be read,
+/// and the failure rides beside it. A config failure dominates, since it stops staging outright.
+fn retention_project_dirs(db_path: &Path) -> (Vec<PathBuf>, Option<Discovery>) {
+    let (repo_roots, config_failure) = match common::config::load() {
+        Ok(cfg) => (cfg.repo_roots().to_vec(), None),
+        Err(e) => (Vec::new(), Some(Discovery::Config(e.to_string()))),
+    };
+    let (dirs, catalog_failure) = catalog_project_dirs(db_path, &repo_roots);
+    (dirs, config_failure.or(catalog_failure))
+}
+
+/// The catalog's project dirs plus the clones under `repo_roots`. A missing catalog is never
+/// created here (`doctor` is read-only) and lists the clones alone; an unreadable one lists the
+/// clones and names the catalog.
+fn catalog_project_dirs(db_path: &Path, repo_roots: &[PathBuf]) -> (Vec<PathBuf>, Option<Discovery>) {
+    let clones = || crate::retention::settings_dirs(crate::retention::clone_dirs(repo_roots));
+    if !db_path.exists() {
+        return (clones(), None);
+    }
+    match sessions::Db::open_at(db_path).and_then(|db| crate::retention::project_dirs(&db, repo_roots)) {
+        Ok(dirs) => (dirs, None),
+        Err(e) => (
+            clones(),
+            Some(Discovery::Catalog(format!("{}: {e}", db_path.display()))),
+        ),
+    }
+}
+
 /// Compute the health picture from the filesystem under `paths`. Pure read-only (no systemctl).
-pub fn diagnose(paths: &Paths) -> Result<Report> {
+pub fn diagnose(paths: &Paths, projects: &[PathBuf], retention_discovery: Option<Discovery>) -> Result<Report> {
     let statusline = statusline_target(paths);
     let hook_global = hook_target(&paths.home.join(".claude").join("settings.json"));
     let hook_local = hook_target(&paths.home.join(".claude").join("settings.local.json"));
@@ -674,10 +605,7 @@ pub fn diagnose(paths: &Paths) -> Result<Report> {
     }
 
     let (log_locations, legacy_log_dirs) = log_state(paths);
-    let transcript_retention = transcript_retention(
-        Path::new(MANAGED_SETTINGS_DIR),
-        &paths.home.join(".claude").join("settings.json"),
-    );
+    let transcript_retention = crate::retention::effective(Some(&paths.home), projects);
 
     Ok(Report {
         statusline,
@@ -694,6 +622,7 @@ pub fn diagnose(paths: &Paths) -> Result<Report> {
         log_locations,
         legacy_log_dirs,
         transcript_retention,
+        retention_discovery,
     })
 }
 
@@ -904,7 +833,7 @@ fn print_report(paths: &Paths, report: &Report, reposlugs_ptns: &str) {
             "note:".yellow()
         );
     }
-    print_retention(&report.transcript_retention);
+    print_retention(&report.transcript_retention, report.retention_discovery.as_ref());
     match (report.events_db_at_clyde, report.events_db_rows) {
         (true, Some(n)) => println!("  events DB:     {} ({} rows)", "clyde".green(), n),
         (true, None) => println!("  events DB:     {} (row count unavailable)", "clyde".green()),
@@ -957,7 +886,7 @@ fn print_report(paths: &Paths, report: &Report, reposlugs_ptns: &str) {
     }
 }
 
-fn print_retention(retention: &Retention) {
+fn print_retention(retention: &Retention, discovery: Option<&Discovery>) {
     let value = match retention {
         Retention::Set { days, file } => format!("{days}d ({})", file.display()),
         Retention::Default => format!("{DEFAULT_CLEANUP_PERIOD_DAYS}d (Claude Code default; not set)"),
@@ -971,6 +900,7 @@ fn print_retention(retention: &Retention) {
         }
     };
     println!("  transcripts:   kept {value}");
+    println!("  staging:       {}", staging_line(retention, discovery));
     if retention.needs_warning() {
         // Point at the file that WON, not always the user file: editing ~/.claude/settings.json
         // does nothing when a managed file sets the key.
@@ -987,6 +917,33 @@ fn print_retention(retention: &Retention) {
              {RECOMMENDED_CLEANUP_PERIOD_DAYS}` in {target}.",
             "warn:".yellow()
         );
+    }
+}
+
+/// What staging actually does, given the window and any discovery failure. Mirrors
+/// `staging_cutoff` and the commands that call it: a config that does not load stops `reindex` and
+/// `session stage` before staging; an unreadable catalog stages on the readable window, at most 7d.
+fn staging_line(retention: &Retention, discovery: Option<&Discovery>) -> String {
+    match discovery {
+        Some(Discovery::Config(e)) => format!(
+            "{} clyde.yml does not load ({e}); `clyde session reindex` and `clyde session stage` fail until it is fixed",
+            "not running:".red()
+        ),
+        Some(Discovery::Catalog(e)) => format!(
+            "after {}d idle (catalog unreadable, so at most {}d: {e})",
+            retention.catalog_unreadable_stage_after_days(),
+            crate::retention::FALLBACK_STAGE_AFTER_DAYS
+        ),
+        None => {
+            let basis = match retention.days() {
+                Some(_) => format!(
+                    "`cleanupPeriodDays` less {}d, at least 1d",
+                    crate::retention::STAGE_MARGIN_DAYS
+                ),
+                None => "fallback: retention unknown".to_string(),
+            };
+            format!("after {}d idle ({basis})", retention.stage_after_days())
+        }
     }
 }
 

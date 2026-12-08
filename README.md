@@ -418,11 +418,24 @@ nothing.
 Two operational notes:
 
 1. **Run `clyde session reindex` on a timer so staging beats the TTL.** `reindex` stages every
-   dormant (>=7d idle) transcript before pricing, so a durable copy exists before Claude Code can
-   reap it. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that does this every
-   6h, and `clyde doctor` reports whether that timer is present. Without it, sessions keep aging
-   into the permanently-unpriceable state. `clyde session stage` remains the manual, tunable entry
-   point (`--dormant-after`, `--all`).
+   transcript idle for Claude Code's `cleanupPeriodDays` less 7 days, before pricing, so a durable
+   copy exists before Claude Code can reap it and no copy is made of a session the TTL is nowhere
+   near (30d default -> staged after 23d idle; 365d -> after 358d). The window is the managed
+   settings under `/etc/claude-code` (`CLYDE_MANAGED_SETTINGS_DIR` overrides the path) when they set
+   it, else the SHORTEST of `~/.claude/settings.json` and the `.claude/settings{,.local}.json` of
+   every cataloged session dir and every `<org>/<repo>` clone under `repo-roots`, each read at
+   every level up to its git root (Claude Code takes the local file from the git root for a
+   session in a subdirectory): Claude Code honors
+   the key in project files too, so one repo can set a shorter window than the user file, even a
+   fresh clone that has no sessions yet. A project outside both is not seen until its first session
+   is reindexed. When any of those files is unreadable or invalid (a settings path that is not a
+   regular file, or is over 1 MiB, counts as unreadable and is never read), it counts as 7d, so
+   staging waits at most 7d unless a readable window is shorter still. An unreadable catalog
+   does the same: the window comes from the files that can be read, capped at 7d. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that
+   does this every 6h, and `clyde doctor` reports whether that timer is present and the cutoff in
+   force. Without it, sessions keep aging into the permanently-unpriceable state. `clyde session
+   stage` uses the same cutoff by default and remains the manual, tunable entry point
+   (`--dormant-after`, `--all`).
 
    **macOS has no systemd, so `--install-timer` does not apply.** Schedule the same command with a
    launchd agent. Save this as `~/Library/LaunchAgents/com.user.clyde-reindex.plist`, using the

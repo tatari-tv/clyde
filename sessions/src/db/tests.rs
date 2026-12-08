@@ -1363,3 +1363,25 @@ mod policy;
 
 // Search ordering tests. Own submodule, same line-count reason.
 mod ordering;
+
+#[test]
+fn project_dirs_lists_each_cwd_still_on_disk_once() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let kept = tmp.path().join("kept");
+    std::fs::create_dir_all(&kept).unwrap();
+    let db = Db::open_memory().unwrap();
+
+    let mut a = parsed(UUID_A, "/tmp/a.jsonl");
+    a.cwd = Some(kept.clone());
+    let mut b = parsed(UUID_B, "/tmp/b.jsonl");
+    b.cwd = Some(kept.clone());
+    let mut c = parsed(UUID_C, "/tmp/c.jsonl");
+    c.cwd = Some(tmp.path().join("deleted"));
+    let mut d = parsed(UUID_D, "/tmp/d.jsonl");
+    d.cwd = None;
+    for p in [&a, &b, &c, &d] {
+        db.upsert_session(p, "desk").unwrap();
+    }
+
+    assert_eq!(db.project_dirs().unwrap(), vec![kept]);
+}

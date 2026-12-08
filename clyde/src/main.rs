@@ -12,6 +12,7 @@ mod doctor;
 mod projects;
 mod relocate;
 mod resume;
+mod retention;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -307,8 +308,8 @@ fn run(cli: Cli) -> Result<()> {
                     cmd_export(&db, args, tz)
                 }
                 SessionsCommand::Stage(args) => {
-                    let tz = load_date_tz()?;
-                    cmd_stage(&db, args, tz)
+                    let cfg = common::config::load().context("failed to load clyde config")?;
+                    cmd_stage(&db, args, &cfg)
                 }
                 SessionsCommand::Enrich(args) => {
                     let tz = load_date_tz()?;
@@ -568,9 +569,11 @@ fn cmd_reindex(db: &Db, args: ReindexArgs) -> Result<()> {
     // way), but index -> durable copy -> price is the readable sequence. `clyde session stage` stays
     // the tunable entry point (`--dormant-after`, `--all`); this is the safety net. Both are
     // idempotent: `copy_if_newer` compares mtimes, so a second sweep is one stat per candidate.
+    //
+    // The cutoff follows Claude Code's `cleanupPeriodDays` (see `staging_cutoff`), not a fixed 7d:
+    // staging a session the TTL is nowhere near only duplicates a live file.
     let staged_root = session::paths::staged_dir();
-    let dormant_before = sessions::parse_since(cli::DEFAULT_STAGE_DORMANT_AFTER, cfg.date_tz())?;
-    let stage = sessions::stage_dormant(db, Some(dormant_before), &staged_root)?;
+    let stage = sessions::stage_dormant(db, Some(staging_cutoff(db, cfg.repo_roots())), &staged_root)?;
 
     // Phase 6: after the content reindex, annotate every un-annotated session (`efficiency_json
     // IS NULL`) with its computed efficiency signals. This writes a derived read-side annotation and
@@ -703,18 +706,52 @@ pub(crate) fn resolve_one_or_exit(db: &Db, needle: &str) -> Result<String> {
     }
 }
 
-fn cmd_stage(db: &Db, args: StageArgs, tz: common::DateTz) -> Result<()> {
+fn cmd_stage(db: &Db, args: StageArgs, cfg: &common::config::Config) -> Result<()> {
     // Stage off fresh mtimes, so dormancy reflects the latest activity.
     lazy_reindex(db, false);
-    let dormant_before = if args.all {
-        None
-    } else {
-        Some(sessions::parse_since(&args.dormant_after, tz)?)
+    let dormant_before = match (args.all, args.dormant_after.as_deref()) {
+        (true, _) => None,
+        (false, Some(span)) => Some(sessions::parse_since(span, cfg.date_tz())?),
+        (false, None) => Some(staging_cutoff(db, cfg.repo_roots())),
     };
     let staged_root = session::paths::staged_dir();
     let stats = sessions::stage_dormant(db, dormant_before, &staged_root)?;
     print_stage(&stats);
     Ok(())
+}
+
+/// The default staging cutoff, ONE definition shared by the reindex sweep and `clyde session stage`
+/// so the automatic and explicit paths never drift: idle for the shortest `cleanupPeriodDays` on the
+/// machine (managed, user, or the settings of any cataloged project or clone under `repo-roots`;
+/// see [`retention::resolve`]) less
+/// [`retention::STAGE_MARGIN_DAYS`], or [`retention::FALLBACK_STAGE_AFTER_DAYS`] when the window is
+/// unreadable. Never fails: with no home dir there is no user file, and with no catalog the window
+/// comes from the files that can be read, capped at the fallback
+/// ([`retention::catalog_unreadable_cutoff`]), so staging (and everything `reindex` runs after it)
+/// still happens.
+fn staging_cutoff(db: &Db, repo_roots: &[PathBuf]) -> chrono::DateTime<chrono::Utc> {
+    let now = chrono::Utc::now();
+    let home = dirs::home_dir();
+    if home.is_none() {
+        warn!("staging_cutoff: no home dir, so no user settings file; using managed and project settings");
+    }
+    let projects = match retention::project_dirs(db, repo_roots) {
+        Ok(projects) => projects,
+        Err(e) => {
+            warn!(
+                "staging_cutoff: could not list project dirs ({e}); staging on the readable settings, at most {}d idle",
+                retention::FALLBACK_STAGE_AFTER_DAYS
+            );
+            return retention::catalog_unreadable_cutoff(home.as_deref(), repo_roots, now);
+        }
+    };
+    let retention = retention::effective(home.as_deref(), &projects);
+    let cutoff = retention.stage_cutoff(now);
+    debug!(
+        "staging_cutoff: retention={retention:?} stage_after_days={} cutoff={cutoff}",
+        retention.stage_after_days()
+    );
+    cutoff
 }
 
 fn cmd_enrich(db: &Db, args: EnrichArgs, tz: common::DateTz) -> Result<()> {
