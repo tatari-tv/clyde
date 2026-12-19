@@ -150,9 +150,10 @@ impl Role {
 
 /// One role-labeled message from the served index space: the noise-excluded user + assistant
 /// sequence -- parent transcript in order first, then each subagent file in path order -- that
-/// `session::parse::parse_messages` yields. This is EXACTLY what `ParsedSession.body` folded into
-/// the body-FTS index (same `extract_text` + `NOISE_PREFIXES` filter), so grep/read (Phases 6/7)
-/// see what search already matched on.
+/// `session::parse::parse_messages` yields. This is EXACTLY what `ParsedSession.body` folds into
+/// the body-FTS index (same `user_text` source and `NOISE_PREFIXES` filter), so grep/read (Phases 6/7)
+/// see what search already matched on. `user_text` reads a peer (hand-back) record's report from
+/// `origin`, not the wrapped `message.content`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub role: Role,
