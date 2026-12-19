@@ -35,7 +35,14 @@ use crate::model::{Message, ParsedSession, Role, SessionFile, SessionFileKind};
 /// Bumping here re-offers those rows to the same narrow backfill, which is the whole point of versioning
 /// the parse rather than the schema: no migration, no re-read of any transcript beyond the parse the
 /// reindex already does, and it self-drains.
-pub const PARSE_VERSION: i64 = 2;
+///
+/// v3 re-derives `first_prompt` and the stored body search row. A subagent hand-back's text now comes
+/// from the record's `origin` (`user_text`), not from `message.content`, which wraps the report in
+/// harness boilerplate; and a peer record no longer sets `first_prompt` at all. Every row indexed
+/// under v2 carries the wrapped text in `sessions_body_fts` (81 live wrapped `first_prompt`s on
+/// ripr), and the body search row is stored, not live-parsed, so only a re-offer cleans it. The
+/// backfill rebuilds the body row inline and writes `first_prompt` through the same narrow write.
+pub const PARSE_VERSION: i64 = 3;
 
 /// Cap on the stored first-prompt (some first prompts paste whole files).
 const MAX_FIRST_PROMPT_CHARS: usize = 2_000;

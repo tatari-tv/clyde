@@ -231,6 +231,8 @@ fn the_backfill_leaves_efficiency_and_the_export_cursor_untouched() {
             session_id: UUID_A.to_string(),
             activity_at: Some(activity),
             title: row.title(),
+            first_prompt: row.first_prompt.clone(),
+            modified: row.modified,
         }])
         .unwrap(),
         1
@@ -285,6 +287,8 @@ fn a_transcript_with_no_timestamps_is_backfilled_once_then_skipped() {
             session_id: UUID_A.to_string(),
             activity_at: None,
             title: row.title(),
+            first_prompt: row.first_prompt.clone(),
+            modified: row.modified,
         }])
         .unwrap(),
         1
@@ -457,6 +461,8 @@ fn the_backfill_re_derives_the_title_and_keeps_fts_in_step() {
             session_id: UUID_A.to_string(),
             activity_at: row.activity_at,
             title: Some(want.clone()),
+            first_prompt: row.first_prompt.clone(),
+            modified: row.modified,
         }])
         .unwrap(),
         1
@@ -479,4 +485,258 @@ fn the_backfill_re_derives_the_title_and_keeps_fts_in_step() {
         .query_row("SELECT title FROM sessions_fts WHERE rowid = ?1", [rowid], |r| r.get(0))
         .unwrap();
     assert_eq!(indexed, want, "the FTS title must be re-indexed with the column");
+}
+
+// ---------------------------------------------------------------------------------------------
+// PARSE_VERSION 3: `first_prompt` and the body search row ride the backfill.
+
+const WRAPPED: &str = "Another Claude session sent a message:\nPhase 0 of 8 is NOT complete\nno permission laundering";
+
+/// A transcript whose FIRST user record is a subagent hand-back (wrapped `message.content`, clean
+/// `origin.handbackReportText`) and whose second is the human prompt. Under v3 the hand-back feeds the
+/// body with the report only and never sets `first_prompt`.
+fn write_handback_transcript(projects: &std::path::Path) -> PathBuf {
+    let path = projects.join("proj").join(format!("{UUID_A}.jsonl"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let handback = serde_json::json!({
+        "type": "user",
+        "timestamp": "2026-06-21T10:00:00Z",
+        "message": {"role": "user", "content": WRAPPED},
+        "origin": {"kind": "peer", "handback": true, "handbackReportText": "Phase 0 of 8 is NOT complete"},
+    });
+    let human = serde_json::json!({
+        "type": "user",
+        "timestamp": "2026-06-21T10:01:00Z",
+        "message": {"role": "user", "content": "set up the terraform bucket"},
+    });
+    std::fs::write(&path, format!("{handback}\n{human}\n")).unwrap();
+    path
+}
+
+/// The stored body search text for a session.
+fn body_fts_of(db: &Db, session_id: &str) -> String {
+    db.conn
+        .query_row(
+            "SELECT body FROM sessions_body_fts WHERE rowid = (SELECT id FROM sessions WHERE session_id = ?1)",
+            [session_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn first_prompt_of(db: &Db, session_id: &str) -> Option<String> {
+    db.get(session_id).unwrap().unwrap().first_prompt
+}
+
+/// Plant what a v2 reindex stored for this transcript: the wrapper as `first_prompt` and in the body
+/// search row, `parse_version` 2. Written with the revision trigger suppressed, so the planting itself
+/// leaves the cursor where the test will measure it from.
+fn plant_v2_state(db: &Db, session_id: &str) {
+    let tx = db.conn.unchecked_transaction().unwrap();
+    crate::db::without_revision_trigger(&tx, "plant", || {
+        tx.execute(
+            "UPDATE sessions SET first_prompt = ?1, parse_version = 2 WHERE session_id = ?2",
+            rusqlite::params![WRAPPED, session_id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(db.rebuild_body_fts_of(session_id, WRAPPED).unwrap());
+}
+
+/// A v2 row is re-offered by `PARSE_VERSION` 3, and the backfill cleans BOTH stored surfaces the
+/// hand-back wrapper had reached: `first_prompt` (now the human prompt, the peer record skipped) and
+/// the body search row (now the report, no wrapper). Neither the row's `updated_at` nor the global
+/// `export_meta.revision` moves, so no `session export --cursor` consumer re-fetches.
+///
+/// BITES: drop the inline `rebuild_body_fts_of` in the reindex's `Backfilled` arm and the body still
+/// carries the wrapper; drop `first_prompt` from the narrow UPDATE and the column keeps it.
+#[test]
+fn parse_derived_backfill_cleans_first_prompt_and_body_search_without_moving_the_cursor() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let projects = tmp.path().join("projects");
+    write_handback_transcript(&projects);
+    let roots = vec![tmp.path().join("repos")];
+    let db = Db::open_memory().unwrap();
+    crate::index::reindex(&db, &projects, &roots).unwrap();
+
+    plant_v2_state(&db, UUID_A);
+    assert!(
+        body_fts_of(&db, UUID_A).contains("Another Claude session"),
+        "precondition"
+    );
+    let rev_before = super::revision_counter(&db);
+    let row_rev_before = super::updated_at_of(&db, UUID_A);
+
+    let stats = crate::index::reindex(&db, &projects, &roots).unwrap();
+    assert_eq!(stats.backfilled, 1, "the v2 row is backfilled, not re-upserted");
+    assert_eq!(stats.upserted, 0);
+
+    assert_eq!(
+        first_prompt_of(&db, UUID_A).as_deref(),
+        Some("set up the terraform bucket")
+    );
+    let body = body_fts_of(&db, UUID_A);
+    assert!(
+        body.contains("Phase 0 of 8 is NOT complete"),
+        "the report survives: {body:?}"
+    );
+    assert!(
+        !body.contains("Another Claude session"),
+        "the wrapper is gone: {body:?}"
+    );
+    assert!(!body.contains("permission laundering"), "the trailer is gone: {body:?}");
+    assert_eq!(
+        db.search("terraform", None, false, crate::SortBy::Relevance)
+            .unwrap()
+            .count,
+        1,
+        "the rebuilt body row is searchable"
+    );
+
+    assert_eq!(
+        super::updated_at_of(&db, UUID_A),
+        row_rev_before,
+        "row updated_at stays flat"
+    );
+    assert_eq!(
+        super::revision_counter(&db),
+        rev_before,
+        "export_meta.revision stays flat"
+    );
+}
+
+/// The backfill drains: once a row is at v3, the next reindex skips it before parsing, so it writes
+/// nothing at all, not even a no-op revision bump.
+///
+/// BITES: leave `parse_version` out of the narrow UPDATE and every reindex backfills the row again.
+#[test]
+fn parse_derived_second_reindex_writes_nothing() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let projects = tmp.path().join("projects");
+    write_handback_transcript(&projects);
+    let roots = vec![tmp.path().join("repos")];
+    let db = Db::open_memory().unwrap();
+    crate::index::reindex(&db, &projects, &roots).unwrap();
+    plant_v2_state(&db, UUID_A);
+    assert_eq!(crate::index::reindex(&db, &projects, &roots).unwrap().backfilled, 1);
+
+    let rev = super::revision_counter(&db);
+    let body = body_fts_of(&db, UUID_A);
+    let stats = crate::index::reindex(&db, &projects, &roots).unwrap();
+    assert_eq!(stats.backfilled, 0, "a v3 row is not backfilled twice");
+    assert_eq!(stats.upserted, 0);
+    assert_eq!(stats.skipped_unchanged, 1);
+    assert_eq!(super::revision_counter(&db), rev, "nothing was written");
+    assert_eq!(body_fts_of(&db, UUID_A), body);
+}
+
+/// The deferred write is guarded on `modified`: it runs after the reindex batch commits, and a
+/// transcript that changed in between has a newer `modified` on its row, written by the content path
+/// from the newer parse. The stale values must not overwrite those, and the row stays at its version.
+///
+/// BITES: drop `AND modified = ?` from the UPDATE and the stale `first_prompt` and title land.
+#[test]
+fn parse_derived_write_with_a_moved_modified_updates_nothing() {
+    let db = Db::open_memory().unwrap();
+    let row = parsed(UUID_A, Some(Utc::now() - Duration::days(30)), Utc::now());
+    db.upsert_session(&row, "host-01").unwrap();
+    db.conn.execute("UPDATE sessions SET parse_version = 2", []).unwrap();
+    let rev = super::revision_counter(&db);
+    let title_before = db.get(UUID_A).unwrap().unwrap().title;
+
+    let written = db
+        .set_parse_derived_many(&[crate::db::ParseDerivedWrite {
+            session_id: UUID_A.to_string(),
+            activity_at: row.activity_at,
+            title: Some("stale title".to_string()),
+            first_prompt: Some("stale prompt".to_string()),
+            modified: row.modified - Duration::seconds(60),
+        }])
+        .unwrap();
+
+    assert_eq!(written, 0, "a row whose modified moved is not written");
+    let rec = db.get(UUID_A).unwrap().unwrap();
+    assert_eq!(rec.first_prompt.as_deref(), Some("the first prompt"));
+    assert_eq!(rec.title, title_before);
+    let fts_title: String = db
+        .conn
+        .query_row(
+            "SELECT title FROM sessions_fts WHERE rowid = (SELECT id FROM sessions WHERE session_id = ?1)",
+            [UUID_A],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_ne!(fts_title, "stale title", "the FTS title is skipped with its row");
+    let version: i64 = db
+        .conn
+        .query_row(
+            "SELECT parse_version FROM sessions WHERE session_id = ?1",
+            [UUID_A],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, 2, "the row is left for the content path");
+    assert_eq!(super::revision_counter(&db), rev);
+}
+
+/// A batch that fails part-way rolls back whole: the row written before the failure keeps its old
+/// values, and the dropped revision trigger comes back with the rollback, so the cursor still moves
+/// on the next real write.
+///
+/// The failure is injected with a `RAISE(ABORT)` trigger on the SECOND session's update, so the
+/// first UPDATE has already run inside the suppressed transaction when the error propagates.
+///
+/// BITES: commit per row, or run the suppression outside the transaction, and either the first row
+/// keeps the new `first_prompt` or the revision trigger is missing afterwards.
+#[test]
+fn parse_derived_mid_write_failure_rolls_back_and_keeps_the_revision_trigger() {
+    let db = Db::open_memory().unwrap();
+    let a = parsed(UUID_A, Some(Utc::now() - Duration::days(30)), Utc::now());
+    let b = parsed(UUID_B, Some(Utc::now() - Duration::days(30)), Utc::now());
+    db.upsert_session(&a, "host-01").unwrap();
+    db.upsert_session(&b, "host-01").unwrap();
+    db.conn
+        .execute_batch(&format!(
+            "CREATE TRIGGER inject_failure BEFORE UPDATE OF first_prompt ON sessions \
+             WHEN NEW.session_id = '{UUID_B}' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
+        ))
+        .unwrap();
+    let rev = super::revision_counter(&db);
+
+    let write = |id: &str, row: &ParsedSession| crate::db::ParseDerivedWrite {
+        session_id: id.to_string(),
+        activity_at: row.activity_at,
+        title: row.title(),
+        first_prompt: Some("new prompt".to_string()),
+        modified: row.modified,
+    };
+    let err = db
+        .set_parse_derived_many(&[write(UUID_A, &a), write(UUID_B, &b)])
+        .expect_err("the injected failure must propagate");
+    assert!(format!("{err:#}").contains("injected failure"), "got {err:#}");
+
+    assert_eq!(
+        first_prompt_of(&db, UUID_A).as_deref(),
+        Some("the first prompt"),
+        "the row written before the failure is rolled back"
+    );
+    let trigger: i64 = db
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='sessions_updated_at_update'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(trigger, 1, "the revision trigger exists after the rollback");
+    assert_eq!(super::revision_counter(&db), rev, "the failed batch moved nothing");
+
+    db.conn.execute_batch("DROP TRIGGER inject_failure;").unwrap();
+    db.set_tags(UUID_A, &["after".to_string()]).unwrap();
+    assert!(
+        super::revision_counter(&db) > rev,
+        "the cursor still advances on a real write"
+    );
 }
