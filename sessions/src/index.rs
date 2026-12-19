@@ -20,7 +20,8 @@
 //! loop -- deliberately not through the content UPDATE arm, which would NULL every efficiency blob and
 //! bump every row's export revision for a transcript that did not change. This costs no extra file
 //! I/O: [`reindex`] already parses every session before the upsert loop, so the value is in hand and
-//! only the DB write was being skipped.
+//! only the DB write was being skipped. From `PARSE_VERSION` 3 the backfill also re-derives
+//! `first_prompt` (in the deferred write) and the body search row (rebuilt inline, in the batch).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -98,10 +99,16 @@ pub fn reindex(db: &Db, projects_dir: &Path, roots: &[PathBuf]) -> Result<Reinde
             let upsert = db.upsert_session(&parsed, &host)?;
             tally(&mut stats, &upsert);
             if upsert == Upsert::Backfilled {
+                // The body search row is rebuilt here, inside the batch, rather than carried in the
+                // deferred write: holding every backfilled body until after the loop would keep the
+                // whole catalog's transcripts in memory. `sessions_body_fts` has no revision trigger.
+                db.rebuild_body_fts_of(&parsed.session_id, &parsed.body)?;
                 pending_parse_derived.push(crate::db::ParseDerivedWrite {
                     session_id: parsed.session_id.clone(),
                     activity_at: parsed.activity_at,
                     title: parsed.title(),
+                    first_prompt: parsed.first_prompt.clone(),
+                    modified: parsed.modified,
                 });
             }
             parsed_cwds.push((parsed.session_id, parsed.cwd));

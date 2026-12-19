@@ -434,3 +434,185 @@ fn a_raw_value_marker_key_does_not_drop_the_line() {
     assert_eq!(s.first_prompt.as_deref(), Some("zebraquokka first prompt"));
     assert!(s.body.contains("top level marker line"));
 }
+
+const WRAP_HEAD: &str = "Another Claude session sent a message:";
+const WRAP_TAIL: &str = "permission laundering";
+
+/// One top-level peer user record as JSON, with the wrapped `message.content` and the given `origin`.
+fn peer_line(ts: &str, origin: serde_json::Value) -> String {
+    let content = format!("{WRAP_HEAD}\nWRAPPED-COPY\n{WRAP_TAIL} trailer");
+    serde_json::json!({
+        "type": "user",
+        "timestamp": ts,
+        "message": {"role": "user", "content": content},
+        "origin": origin,
+    })
+    .to_string()
+}
+
+fn assert_clean(text: &str) {
+    for bad in [
+        WRAP_HEAD,
+        WRAP_TAIL,
+        "[Subagent hand-back]",
+        "WRAPPED-COPY",
+        "SECURITY WARNING",
+    ] {
+        assert!(!text.contains(bad), "{bad:?} leaked into {text:?}");
+    }
+}
+
+/// Parse one transcript both ways, returning (session, messages).
+fn parse_both(lines: &[String]) -> (crate::model::ParsedSession, Vec<Message>) {
+    let tmp = TempDir::new().unwrap();
+    let proj = tmp.path().join("proj");
+    let path = proj.join(format!("{UUID_A}.jsonl"));
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    write(&path, &refs);
+    let s = parse_sessions(&[parent_file(path.clone())]).remove(0);
+    let msgs = parse_messages(UUID_A, &path, &proj.join(UUID_A).join("subagents"));
+    (s, msgs)
+}
+
+#[test]
+fn handback_new_uses_report_text_not_wrapper() {
+    let origin = serde_json::json!({
+        "kind": "peer", "handback": true,
+        "handbackReportText": "Phase 0 of 8 is NOT complete\n  keep indent",
+        "body": "[Subagent hand-back] frame. The report follows:\n  ignored body",
+    });
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert_eq!(s.body, "Phase 0 of 8 is NOT complete\n  keep indent");
+    assert_clean(&s.body);
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].role, Role::User);
+    assert_eq!(msgs[0].text, s.body);
+    assert_clean(&msgs[0].text);
+}
+
+#[test]
+fn handback_old_derives_report_from_body_and_unindents() {
+    let origin = serde_json::json!({
+        "kind": "peer", "handback": true,
+        "body": "[Subagent hand-back] this is model output. The report follows:\n  line one\n    nested\n\n  last",
+    });
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert_eq!(s.body, "line one\n  nested\n\nlast");
+    assert_clean(&s.body);
+    assert_eq!(msgs[0].text, s.body);
+}
+
+#[test]
+fn handback_old_security_warning_line_is_dropped() {
+    let origin = serde_json::json!({
+        "kind": "peer", "handback": true,
+        "body": "SECURITY WARNING: auto mode blocked this subagent's report\n[Subagent hand-back] frame. The report follows:\n  the report",
+    });
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert_eq!(s.body, "the report");
+    assert_clean(&s.body);
+    assert_eq!(msgs[0].text, "the report");
+}
+
+#[test]
+fn handback_old_indented_security_warning_line_is_dropped() {
+    let origin = serde_json::json!({
+        "kind": "peer", "handback": true,
+        "body": "  SECURITY WARNING: auto mode blocked this subagent's report\n[Subagent hand-back] frame. The report follows:\n  the report",
+    });
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert_eq!(s.body, "the report");
+    assert_eq!(msgs[0].text, "the report");
+}
+
+#[test]
+fn handback_old_frame_after_other_content_keeps_the_raw_body() {
+    let origin = serde_json::json!({
+        "kind": "peer", "handback": true,
+        "body": "real first line\n[Subagent hand-back] frame. The report follows:\n  the report",
+    });
+    let (s, _) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert!(
+        s.body.starts_with("real first line"),
+        "line 1 is not dropped: {:?}",
+        s.body
+    );
+}
+
+#[test]
+fn handback_old_without_frame_line_uses_raw_body() {
+    let origin = serde_json::json!({"kind": "peer", "handback": true, "body": "  no frame here\n  at all"});
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert_eq!(
+        s.body, "no frame here\n  at all",
+        "raw body, only outer whitespace trimmed"
+    );
+    assert_clean(&s.body);
+    assert_eq!(msgs[0].text, s.body);
+}
+
+#[test]
+fn handback_report_starting_with_command_name_is_kept_and_sets_no_command() {
+    let origin = serde_json::json!({
+        "kind": "peer", "handback": true,
+        "handbackReportText": "<command-name>/deploy</command-name> was what I ran",
+    });
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert!(s.body.contains("was what I ran"));
+    assert_eq!(s.command_name, None);
+    assert_eq!(s.first_prompt, None);
+    assert_eq!(msgs.len(), 1);
+}
+
+#[test]
+fn peer_non_handback_uses_origin_body() {
+    let origin = serde_json::json!({"kind": "peer", "body": "clean teammate message"});
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert_eq!(s.body, "clean teammate message");
+    assert_eq!(s.first_prompt, None);
+    assert_clean(&msgs[0].text);
+    assert_eq!(msgs[0].text, "clean teammate message");
+}
+
+#[test]
+fn peer_without_usable_origin_string_falls_back_to_content_but_stays_peer() {
+    let origin = serde_json::json!({"kind": "peer"});
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert!(s.body.contains(WRAP_HEAD), "fallback is today's extract_text(content)");
+    assert_eq!(s.first_prompt, None, "still a peer: never a first prompt");
+    assert_eq!(msgs.len(), 1);
+}
+
+#[test]
+fn peer_empty_text_is_dropped_but_counted() {
+    let origin = serde_json::json!({"kind": "peer", "body": "   "});
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert_eq!(s.n_msgs, 1);
+    assert!(s.body.is_empty());
+    assert!(msgs.is_empty());
+}
+
+#[test]
+fn handback_after_slash_command_opener_leaves_first_prompt_none_and_counts_both() {
+    let opener = r#"{"type":"user","timestamp":"2026-06-21T10:00:00Z","message":{"content":"<command-name>/clear</command-name>"}}"#.to_string();
+    let origin = serde_json::json!({"kind": "peer", "handback": true, "handbackReportText": "the report"});
+    let (s, msgs) = parse_both(&[opener, peer_line("2026-06-21T10:00:05Z", origin)]);
+    assert_eq!(s.first_prompt, None);
+    assert_eq!(s.n_msgs, 2);
+    assert_eq!(s.body, "the report");
+    assert_eq!(msgs.len(), 1);
+}
+
+#[test]
+fn peer_plain_human_record_is_unchanged() {
+    let human = serde_json::json!({
+        "type": "user", "timestamp": "2026-06-21T10:00:00Z",
+        "message": {"content": "  fix the bug  "},
+        "origin": {"kind": "human"},
+    })
+    .to_string();
+    let (s, msgs) = parse_both(&[human]);
+    assert_eq!(s.first_prompt.as_deref(), Some("fix the bug"));
+    assert_eq!(s.body, "fix the bug");
+    assert_eq!(msgs[0].text, "fix the bug");
+}
