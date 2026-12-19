@@ -158,7 +158,8 @@ impl Db {
             let mut written = 0usize;
             for w in writes {
                 let n = tx.execute(
-                    "UPDATE sessions SET activity_at=?2, title=?3, first_prompt=?4, parse_version=?5 \
+                    "UPDATE sessions SET activity_at=?2, title=?3, \
+                     first_prompt=CASE WHEN archived=0 THEN ?4 ELSE first_prompt END, parse_version=?5 \
                      WHERE session_id=?1 AND modified=?6",
                     params![
                         w.session_id,
@@ -199,13 +200,15 @@ impl Db {
     /// The reindex calls this inline in its [`super::Upsert::Backfilled`] arm, inside the reindex batch
     /// transaction, so no parsed body outlives its own iteration. `sessions_body_fts` carries no
     /// trigger (only `sessions` does), so this write cannot move the export revision and needs no
-    /// suppression. Returns `false` when no such session row exists.
+    /// suppression. Archived rows are left alone: the reindex never re-parses their full layout, so a
+    /// backfill reaching one may hold only part of its transcript. Returns `false` when no live row
+    /// with that id exists.
     pub(crate) fn rebuild_body_fts_of(&self, session_id: &str, body: &str) -> Result<bool> {
         trace!("Db::rebuild_body_fts_of: session_id={session_id} chars={}", body.len());
         let id: Option<i64> = self
             .conn
             .query_row(
-                "SELECT id FROM sessions WHERE session_id = ?1",
+                "SELECT id FROM sessions WHERE session_id = ?1 AND archived = 0",
                 params![session_id],
                 |r| r.get(0),
             )

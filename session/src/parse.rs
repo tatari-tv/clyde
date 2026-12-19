@@ -598,14 +598,20 @@ fn user_text(v: &Value) -> UserText {
 }
 
 /// Derive the report from a hand-back `origin.body`: drop the frame line (line 1, or line 2 after a
-/// `SECURITY WARNING:` line) and everything above it, then strip one two-space indent per line.
-/// `None` when no frame line is found.
+/// `SECURITY WARNING:` line, which the harness indents) and everything above it, then strip one
+/// two-space indent per line. `None` when no frame line is found, so a line 1 holding anything else
+/// is never dropped.
 fn strip_handback_frame(body: &str) -> Option<String> {
     let lines: Vec<&str> = body.lines().collect();
-    let frame = lines
-        .iter()
-        .take(2)
-        .position(|l| l.starts_with(HANDBACK_FRAME_PREFIX))?;
+    let frame = match lines.as_slice() {
+        [first, ..] if first.starts_with(HANDBACK_FRAME_PREFIX) => 0,
+        [first, second, ..]
+            if first.trim_start().starts_with("SECURITY WARNING:") && second.starts_with(HANDBACK_FRAME_PREFIX) =>
+        {
+            1
+        }
+        _ => return None,
+    };
     let report: Vec<&str> = lines[frame + 1..]
         .iter()
         .map(|l| l.strip_prefix("  ").unwrap_or(l))

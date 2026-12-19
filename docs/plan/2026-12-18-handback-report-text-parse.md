@@ -219,12 +219,12 @@ AC2-AC4 and AC7-AC8 need the release after Phase 2 installed on ripr plus a `cly
 
 ### Blast Radius
 - Code: `tatari-tv/clyde` only.
-- Consumers that change behavior on install: borg harvest (export), `sessions_search`, `session_grep`, `session_read`. All get cleaner text; no contract change, so no ship order.
+- Consumers that change behavior on install: borg harvest (export), `sessions_search`, `session_grep`, `session_read`, and enrichment (`parse_one` body, on its next run for a session). All get cleaner text; no contract change, so no ship order.
 
 ### Performance
 - One extra `Value::get` chain per user record.
 - The v3 backfill rewrites `first_prompt` and the body search entry once for every live row (3,968 live v2 rows on ripr; 3,246 archived v2 rows are not reached), then self-drains.
-- Memory: one parsed body at a time, plus up to 3,968 `first_prompt`s of at most 2,000 chars each.
+- Memory: the parsed sessions of one reindex chunk (up to 256, as before this change), plus up to 3,968 deferred `first_prompt`s of at most 2,000 chars each. No body is carried past its chunk.
 
 ### Security
 - The hand-back frame line in `origin.body` says the report is model output, not user input. Dropping it from the stored body is fine: the body is search and harvest input, not an instruction channel. The role stays `user`, same as today.

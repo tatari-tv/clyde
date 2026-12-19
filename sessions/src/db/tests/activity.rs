@@ -588,7 +588,7 @@ fn parse_derived_backfill_cleans_first_prompt_and_body_search_without_moving_the
     );
     assert!(!body.contains("permission laundering"), "the trailer is gone: {body:?}");
     assert_eq!(
-        db.search("terraform", None, false, crate::SortBy::Relevance)
+        db.search("complete", None, false, crate::SortBy::Relevance)
             .unwrap()
             .count,
         1,
@@ -605,6 +605,42 @@ fn parse_derived_backfill_cleans_first_prompt_and_body_search_without_moving_the
         rev_before,
         "export_meta.revision stays flat"
     );
+}
+
+/// An archived row keeps its stored `first_prompt` and body search row: the backfill may hold only
+/// part of its transcript, and G3 scopes the clean-up to live rows. Title and version still move, as
+/// they did under v2.
+///
+/// BITES: drop `AND archived = 0` from `rebuild_body_fts_of` or the `CASE` on `first_prompt`.
+#[test]
+fn parse_derived_backfill_leaves_archived_first_prompt_and_body_alone() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let projects = tmp.path().join("projects");
+    write_handback_transcript(&projects);
+    let roots = vec![tmp.path().join("repos")];
+    let db = Db::open_memory().unwrap();
+    crate::index::reindex(&db, &projects, &roots).unwrap();
+    plant_v2_state(&db, UUID_A);
+    db.conn
+        .execute(
+            "UPDATE sessions SET archived = 1 WHERE session_id = ?1",
+            rusqlite::params![UUID_A],
+        )
+        .unwrap();
+
+    assert!(!db.rebuild_body_fts_of(UUID_A, "replacement").unwrap());
+    let modified = db.get(UUID_A).unwrap().unwrap().modified;
+    db.set_parse_derived_many(&[crate::db::ParseDerivedWrite {
+        session_id: UUID_A.to_string(),
+        activity_at: None,
+        title: Some("new title".to_string()),
+        first_prompt: Some("clean".to_string()),
+        modified,
+    }])
+    .unwrap();
+
+    assert_eq!(first_prompt_of(&db, UUID_A).as_deref(), Some(WRAPPED));
+    assert_eq!(body_fts_of(&db, UUID_A), WRAPPED);
 }
 
 /// The backfill drains: once a row is at v3, the next reindex skips it before parsing, so it writes

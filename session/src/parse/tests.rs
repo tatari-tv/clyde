@@ -515,6 +515,31 @@ fn handback_old_security_warning_line_is_dropped() {
 }
 
 #[test]
+fn handback_old_indented_security_warning_line_is_dropped() {
+    let origin = serde_json::json!({
+        "kind": "peer", "handback": true,
+        "body": "  SECURITY WARNING: auto mode blocked this subagent's report\n[Subagent hand-back] frame. The report follows:\n  the report",
+    });
+    let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert_eq!(s.body, "the report");
+    assert_eq!(msgs[0].text, "the report");
+}
+
+#[test]
+fn handback_old_frame_after_other_content_keeps_the_raw_body() {
+    let origin = serde_json::json!({
+        "kind": "peer", "handback": true,
+        "body": "real first line\n[Subagent hand-back] frame. The report follows:\n  the report",
+    });
+    let (s, _) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
+    assert!(
+        s.body.starts_with("real first line"),
+        "line 1 is not dropped: {:?}",
+        s.body
+    );
+}
+
+#[test]
 fn handback_old_without_frame_line_uses_raw_body() {
     let origin = serde_json::json!({"kind": "peer", "handback": true, "body": "  no frame here\n  at all"});
     let (s, msgs) = parse_both(&[peer_line("2026-06-21T10:00:00Z", origin)]);
