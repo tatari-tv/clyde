@@ -10,7 +10,7 @@ tasks:
   lint:
     help: "Run whitespace and convention linting"
     bash: |
-      whitespace -r
+      whitespace -r --check
       echo ""
       echo "=== Deny _variable binding pattern ==="
       # Scope is the whole tree with only `target` excluded, matching the em-dash lint below. The
