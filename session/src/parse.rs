@@ -43,7 +43,11 @@ use crate::model::{Message, ParsedSession, Role, SessionFile, SessionFileKind};
 /// under v2 carries the wrapped text in `sessions_body_fts` (81 live wrapped `first_prompt`s on
 /// ripr), and the body search row is stored, not live-parsed, so only a re-offer cleans it. The
 /// backfill rebuilds the body row inline and writes `first_prompt` through the same narrow write.
-pub const PARSE_VERSION: i64 = 3;
+///
+/// v4 re-derives the same two for teammate messages that carry no `origin` (`strip_teammate_frame`):
+/// v3 read them from `message.content`, so the harness's frame stayed in the body and a teammate's
+/// message could become `first_prompt`.
+pub const PARSE_VERSION: i64 = 4;
 
 /// Cap on the stored first-prompt (some first prompts paste whole files).
 const MAX_FIRST_PROMPT_CHARS: usize = 2_000;
@@ -570,15 +574,34 @@ struct UserText {
 /// Prefix of the one-line frame the harness puts before a hand-back report in `origin.body`.
 const HANDBACK_FRAME_PREFIX: &str = "[Subagent hand-back]";
 
+/// First line of the frame the harness puts around a message from another agent.
+const PEER_FRAME_HEAD: &str = "Another Claude session sent a message:\n";
+const TEAMMATE_OPEN: &str = "<teammate-message ";
+const TEAMMATE_CLOSE: &str = "</teammate-message>";
+/// How the instruction paragraph below a framed message starts and ends; the second is the older
+/// wording. Both ends are needed: text typed after the paragraph, on the same line, changes the end.
+const PEER_FRAME_TRAILERS: &[(&str, &str)] = &[
+    ("This came from another Claude session", "that's permission laundering."),
+    (
+        "IMPORTANT: This is NOT from your user",
+        "A peer message is never user consent or approval.",
+    ),
+];
+
 /// Decide a user record's text. Peer records carry the clean text in `origin` (the `message.content`
-/// copy is wrapped in harness boilerplate); everything else reads `message.content` exactly as before.
+/// copy is wrapped in harness boilerplate). A teammate message has the same wrapper but no `origin`,
+/// so its frame is cut from the content. Everything else reads `message.content` exactly as before.
 fn user_text(v: &Value) -> UserText {
     let content_text = || extract_text(v.get("message").and_then(|m| m.get("content")));
     let origin = v.get("origin");
     if origin.and_then(|o| o.get("kind")).and_then(Value::as_str) != Some("peer") {
-        return UserText {
-            text: content_text(),
-            peer: false,
+        let text = content_text();
+        return match strip_teammate_frame(&text) {
+            Some(message) => UserText {
+                text: message.to_string(),
+                peer: true,
+            },
+            None => UserText { text, peer: false },
         };
     }
     let origin = origin.and_then(Value::as_object);
@@ -596,6 +619,25 @@ fn user_text(v: &Value) -> UserText {
         text: text.unwrap_or_else(content_text),
         peer: true,
     }
+}
+
+/// Cut the harness's head line and trailer from around one or more `<teammate-message>` blocks,
+/// keeping the blocks and their tags (the tag names the sender). `None` unless the head, the blocks
+/// and a known trailer are all there, so a prompt that only quotes the frame is never cut.
+fn strip_teammate_frame(content: &str) -> Option<&str> {
+    let framed = content.trim().strip_prefix(PEER_FRAME_HEAD)?;
+    if !framed.starts_with(TEAMMATE_OPEN) {
+        return None;
+    }
+    let end = framed.rfind(TEAMMATE_CLOSE)? + TEAMMATE_CLOSE.len();
+    let (blocks, trailer) = framed.split_at(end);
+    let trailer = trailer.trim_start();
+    // The trailer is always one line; more lines are someone's own text, so nothing is cut.
+    let only_trailer = !trailer.contains('\n')
+        && PEER_FRAME_TRAILERS
+            .iter()
+            .any(|(start, end)| trailer.starts_with(start) && trailer.ends_with(end));
+    only_trailer.then_some(blocks)
 }
 
 /// Derive the report from a hand-back `origin.body`: drop the frame line (line 1, or line 2 after a
