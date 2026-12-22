@@ -577,10 +577,14 @@ const HANDBACK_FRAME_PREFIX: &str = "[Subagent hand-back]";
 const PEER_FRAME_HEAD: &str = "Another Claude session sent a message:\n";
 const TEAMMATE_OPEN: &str = "<teammate-message ";
 const TEAMMATE_CLOSE: &str = "</teammate-message>";
-/// How the instruction paragraph below a framed message starts; the second is the older wording.
-const PEER_FRAME_TRAILERS: &[&str] = &[
-    "This came from another Claude session",
-    "IMPORTANT: This is NOT from your user",
+/// How the instruction paragraph below a framed message starts and ends; the second is the older
+/// wording. Both ends are needed: text typed after the paragraph, on the same line, changes the end.
+const PEER_FRAME_TRAILERS: &[(&str, &str)] = &[
+    ("This came from another Claude session", "that's permission laundering."),
+    (
+        "IMPORTANT: This is NOT from your user",
+        "A peer message is never user consent or approval.",
+    ),
 ];
 
 /// Decide a user record's text. Peer records carry the clean text in `origin` (the `message.content`
@@ -628,7 +632,10 @@ fn strip_teammate_frame(content: &str) -> Option<&str> {
     let (blocks, trailer) = framed.split_at(end);
     let trailer = trailer.trim_start();
     // The trailer is always one line; more lines are someone's own text, so nothing is cut.
-    let only_trailer = !trailer.contains('\n') && PEER_FRAME_TRAILERS.iter().any(|t| trailer.starts_with(t));
+    let only_trailer = !trailer.contains('\n')
+        && PEER_FRAME_TRAILERS
+            .iter()
+            .any(|(start, end)| trailer.starts_with(start) && trailer.ends_with(end));
     only_trailer.then_some(blocks)
 }
 
