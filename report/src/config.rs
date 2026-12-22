@@ -1,7 +1,6 @@
 use crate::cli::CollectArgs;
 use common::DateTz;
 use eyre::{Result, bail};
-use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use std::path::{Path, PathBuf};
 
@@ -248,7 +247,7 @@ fn collect_config_from_args(args: CollectArgs, tz: DateTz, config_min_enrichment
     // not just RFC 3339 / YYYY-MM-DD. The bare-date midnight convention follows the configured tz.
     let since = match args.since {
         Some(s) => common::parse_since(&s, tz)?,
-        None => first_of_month_local_midnight(),
+        None => first_of_month_midnight(&ZonedDateTime::now()),
     };
     let until = match args.until {
         Some(s) => common::parse_since(&s, tz)?,
@@ -296,11 +295,11 @@ pub fn xdg_data_dir() -> Option<PathBuf> {
     common::paths::xdg_data_dir()
 }
 
-fn first_of_month_local_midnight() -> Timestamp {
-    ZonedDateTime::now()
-        .date()
+/// Midnight on the 1st of `now`'s month, in `now`'s own time zone.
+fn first_of_month_midnight(now: &ZonedDateTime) -> Timestamp {
+    now.date()
         .first_of_month()
-        .to_zoned_datetime(TimeZone::system())
+        .to_zoned_datetime(now.time_zone().clone())
         .expect("local midnight on the 1st resolves to an instant")
         .timestamp()
 }

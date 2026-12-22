@@ -29,7 +29,7 @@ use efficiency::{
 use eyre::Result;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, ToSpan};
 use log::debug;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -575,12 +575,13 @@ fn spread(
     end: Timestamp,
 ) -> BTreeMap<Date, BTreeMap<String, TokenTotals>> {
     let mut days: Vec<(Date, i64)> = Vec::new();
-    let mut at = begin;
-    while at < end {
-        let next_midnight = midnight(at.utc_date() + day_span(1));
-        let stop = next_midnight.min(end);
-        days.push((at.utc_date(), stop.duration_since(at).as_secs()));
-        at = stop;
+    for day in begin.utc_date().series(1.day()) {
+        let start = midnight(day).max(begin);
+        let stop = midnight(day + day_span(1)).min(end);
+        if start >= stop {
+            break;
+        }
+        days.push((day, stop.duration_since(start).as_secs()));
     }
     if days.is_empty() {
         days.push((begin.utc_date(), 1));

@@ -44,6 +44,31 @@ pub fn day_span(n: i64) -> SignedDuration {
     SignedDuration::from_secs(n.saturating_mul(86_400))
 }
 
+/// The date `n` days before `date`.
+pub fn days_before(date: Date, n: i64) -> Date {
+    date - day_span(n)
+}
+
+/// First day of the `days`-day window that ends on (and includes) `today`.
+pub fn rolling_days_start(today: Date, days: u32) -> Date {
+    days_before(today, i64::from(days) - 1)
+}
+
+/// First day of the `weeks` * 7-day window that ends on (and includes) `today`.
+pub fn rolling_weeks_start(today: Date, weeks: u32) -> Date {
+    days_before(today, i64::from(weeks) * 7 - 1)
+}
+
+/// The Sunday on or before `date`.
+pub fn week_start(date: Date) -> Date {
+    days_before(date, i64::from(date.weekday().to_sunday_zero_offset()))
+}
+
+/// The Sunday that starts the earliest of `weeks` Sunday-based weeks, the last being `today`'s.
+pub fn calendar_weeks_start(today: Date, weeks: u32) -> Date {
+    days_before(week_start(today), 7 * (i64::from(weeks) - 1))
+}
+
 /// Parse an RFC 3339 timestamp. Stricter than `jiff`'s own parser, which also takes a missing
 /// seconds field or a `[Zone]` suffix.
 pub fn parse_rfc3339(s: &str) -> Result<Timestamp, Error> {

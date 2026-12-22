@@ -14,7 +14,8 @@ use crate::outcome::{self, Outcomes};
 use crate::report::{Report, SessionEntry};
 use claude_pricing::{Pricing, TokenUsage};
 use common::repo::RepoSource;
-use common::time::{TimestampExt, day_span};
+use common::time::TimestampExt;
+use jiff::ToSpan;
 use jiff::civil::Date;
 use log::{debug, trace};
 use serde::Serialize;
@@ -681,10 +682,8 @@ fn compute_by_day(report: &Report) -> (Vec<DayRow>, DayCoverage) {
     let in_window = |day: Date| day >= since_date && day <= until_date;
 
     let mut days: BTreeMap<Date, DayAcc> = BTreeMap::new();
-    let mut date = since_date;
-    while date <= until_date {
+    for date in since_date.series(1.day()).take_while(|day| *day <= until_date) {
         days.insert(date, DayAcc::default());
-        date += day_span(1);
     }
 
     let mut out_cents = 0_i64;

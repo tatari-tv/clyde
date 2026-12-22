@@ -152,11 +152,12 @@ fn collect_rejects_garbage_since() {
 }
 
 #[test]
-fn first_of_month_local_midnight_is_first() {
-    let dt = first_of_month_local_midnight();
-    let local = dt.to_zoned_datetime(TimeZone::system());
-    assert_eq!(local.day(), 1);
-    assert_eq!(local.hour(), 0);
+fn first_of_month_midnight_uses_the_zone_of_now() {
+    // 02:00 UTC on Dec 1 is still Nov 30 in Los Angeles, so the month there is November (PDT on the 1st).
+    let now: Timestamp = "2026-12-01T02:00:00Z".parse().unwrap();
+    let start = |zone: &str| first_of_month_midnight(&now.to_zoned_datetime(TimeZone::get(zone).unwrap()));
+    assert_eq!(start("UTC").to_string(), "2026-12-01T00:00:00Z");
+    assert_eq!(start("America/Los_Angeles").to_string(), "2026-11-01T07:00:00Z");
 }
 
 use common::time::TimestampExt;

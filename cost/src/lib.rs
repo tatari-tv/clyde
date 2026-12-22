@@ -9,7 +9,7 @@
 //! to name (`src/bin/ccu.rs`) is gone along with the crate's only `[[bin]]`.
 
 use claude_pricing::{Pricing, PricingError, StaleFeedInfo, normalize_model_id};
-use common::time::day_span;
+use common::time::{calendar_weeks_start, days_before, rolling_days_start, rolling_weeks_start, week_start};
 use eyre::{Context, Result};
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
@@ -685,7 +685,8 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
         args.command.as_ref().map(std::mem::discriminant)
     );
 
-    let today = ZonedDateTime::now().date();
+    let now = ZonedDateTime::now();
+    let today = now.date();
 
     match &args.command {
         None | Some(Command::Today { .. }) => {
@@ -720,7 +721,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
             }
         }
         Some(Command::Yesterday { json, total, verbose }) => {
-            let yesterday = today - day_span(1);
+            let yesterday = days_before(today, 1);
             let Summaries {
                 days,
                 sessions,
@@ -754,7 +755,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
             average: show_avg,
             graph: show_graph,
         }) => {
-            let start = today - day_span(i64::from(*num_days) - 1);
+            let start = rolling_days_start(today, *num_days);
             let Summaries {
                 days, unknown_models, ..
             } = compute_summaries(args, config, pricing, start, today, false, None)?;
@@ -766,7 +767,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
             } else {
                 let avg = if *show_avg {
                     let sum: f64 = days.iter().map(|d| d.cost).sum();
-                    let eff = average::effective_days(&days);
+                    let eff = average::effective_days(&days, &now);
                     if eff >= 0.01 { Some((sum / eff, eff)) } else { Some((0.0, eff)) }
                 } else {
                     None
@@ -802,12 +803,10 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
         }) => {
             let start = if *rolling {
                 // Rolling: last N*7 days from today
-                today - day_span(i64::from(*num_weeks) * 7 - 1)
+                rolling_weeks_start(today, *num_weeks)
             } else {
                 // Clipped: Sunday of current week, go back N-1 more weeks
-                let days_since_sunday = today.weekday().to_sunday_zero_offset() as i64;
-                let current_sunday = today - day_span(days_since_sunday);
-                current_sunday - day_span(7 * (i64::from(*num_weeks) - 1))
+                calendar_weeks_start(today, *num_weeks)
             };
             let Summaries {
                 days, unknown_models, ..
@@ -817,9 +816,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
             // Group by Sunday-based week (Sun-Sat)
             let mut weeks: BTreeMap<String, (f64, HashSet<String>)> = BTreeMap::new();
             for day in &days {
-                let days_since_sunday = day.date.weekday().to_sunday_zero_offset() as i64;
-                let week_sunday = day.date - day_span(days_since_sunday);
-                let week_key = format!("{}", week_sunday);
+                let week_key = week_start(day.date).to_string();
                 let entry = weeks.entry(week_key).or_insert_with(|| (0.0, HashSet::new()));
                 entry.0 += day.cost;
                 for i in 0..day.sessions {
@@ -839,7 +836,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
             } else {
                 let avg = if *show_avg {
                     let sum: f64 = week_list.iter().map(|(_, cost, _)| cost).sum();
-                    let eff = average::effective_weeks(&week_list);
+                    let eff = average::effective_weeks(&week_list, &now);
                     if eff >= 0.01 { Some((sum / eff, eff)) } else { Some((0.0, eff)) }
                 } else {
                     None
@@ -909,7 +906,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
             } else {
                 let avg = if *show_avg {
                     let sum: f64 = month_list.iter().map(|(_, cost, _)| cost).sum();
-                    let eff = average::effective_months(&month_list);
+                    let eff = average::effective_months(&month_list, &now);
                     if eff >= 0.01 { Some((sum / eff, eff)) } else { Some((0.0, eff)) }
                 } else {
                     None
@@ -941,7 +938,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
         }
         Some(Command::Session { id }) => {
             // For session command, scan all recent files (last 30 days)
-            let start = today - day_span(30);
+            let start = days_before(today, 30);
             // Scope the per-entry fate trace to the one session being reported. `current` resolves
             // to the live-session id Claude Code exports (when set); a literal id/prefix is passed
             // through and matched as a prefix in `should_trace`. `None` here would trace every

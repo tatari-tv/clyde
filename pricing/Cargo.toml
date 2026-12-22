@@ -33,5 +33,9 @@ jiff = { workspace = true }
 fetch = ["dep:tempfile", "dep:ureq"]
 
 [dev-dependencies]
+# Turns `fetch` on for this crate's own tests, so `cargo test -p claude-pricing` (what the mutation
+# gate runs) compiles `fetch.rs` and its tests instead of silently skipping both.
+claude-pricing = { path = ".", features = ["fetch"] }
+log = { workspace = true, features = ["std"] }
 mockito = "1.7.2"
 tempfile = { workspace = true }

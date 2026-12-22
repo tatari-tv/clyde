@@ -107,3 +107,33 @@ fn utc_date_ignores_the_host_timezone() {
         Date::constant(2026, 6, 2)
     );
 }
+
+// 2026-12-23 is a Wednesday; the Sunday before it is 2026-12-20.
+const WEDNESDAY: Date = Date::constant(2026, 12, 23);
+
+#[test]
+fn days_before_counts_back_across_a_month() {
+    assert_eq!(days_before(WEDNESDAY, 1), Date::constant(2026, 12, 22));
+    assert_eq!(days_before(WEDNESDAY, 30), Date::constant(2026, 11, 23));
+}
+
+#[test]
+fn rolling_windows_include_today() {
+    assert_eq!(rolling_days_start(WEDNESDAY, 1), WEDNESDAY);
+    assert_eq!(rolling_days_start(WEDNESDAY, 7), Date::constant(2026, 12, 17));
+    assert_eq!(rolling_weeks_start(WEDNESDAY, 1), Date::constant(2026, 12, 17));
+    assert_eq!(rolling_weeks_start(WEDNESDAY, 3), Date::constant(2026, 12, 3));
+}
+
+#[test]
+fn week_start_is_the_sunday_on_or_before() {
+    assert_eq!(week_start(WEDNESDAY), Date::constant(2026, 12, 20));
+    assert_eq!(week_start(Date::constant(2026, 12, 20)), Date::constant(2026, 12, 20));
+    assert_eq!(week_start(Date::constant(2026, 12, 19)), Date::constant(2026, 12, 13));
+}
+
+#[test]
+fn calendar_weeks_start_counts_the_current_week() {
+    assert_eq!(calendar_weeks_start(WEDNESDAY, 1), Date::constant(2026, 12, 20));
+    assert_eq!(calendar_weeks_start(WEDNESDAY, 3), Date::constant(2026, 12, 6));
+}
