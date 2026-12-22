@@ -6,6 +6,7 @@
 use super::*;
 use crate::chart::{bars, calendar as cal, histogram as hist, stack as stk, treemap as tm, waterfall as wf};
 use crate::render::visuals::{Column, PairRow, PairsKind, Ranks, StackSegment, Tile, TreeGroup};
+use jiff::civil::Date;
 
 fn draw(f: impl FnOnce(&mut Page)) -> String {
     let mut p = Page::new();
@@ -134,7 +135,7 @@ fn histogram_view() -> Histogram {
 }
 
 fn calendar_view() -> Calendar {
-    let first = chrono::NaiveDate::from_ymd_opt(2026, 4, 4).unwrap();
+    let first = Date::constant(2026, 4, 4);
     let laid = cal::calendar(first, &[0.0, 4.0, 1.0]).unwrap();
     Calendar {
         height: laid.height,

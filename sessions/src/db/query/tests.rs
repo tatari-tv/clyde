@@ -3,7 +3,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use common::time::{day_span, parse_rfc3339};
+use jiff::Timestamp;
 use session::ParsedSession;
 use tempfile::TempDir;
 
@@ -22,8 +23,8 @@ const UUID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 const UUID_B: &str = "8b21c34d-1e22-4f5a-b91c-1234567890ab";
 const UUID_C: &str = "7c19b25e-0d11-4e4b-a82d-2345678901bc";
 
-fn dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+fn dt(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap()
 }
 
 /// The root every cwd in this file is written against, so the scope fallback anchors the same way
@@ -35,7 +36,7 @@ fn test_root() -> std::path::PathBuf {
 fn export_ctx(now: &str) -> ExportContext {
     ExportContext {
         now: dt(now),
-        dormant_after: chrono::Duration::days(7),
+        dormant_after: day_span(7),
         host: "desk".to_string(),
         scope_policy: session::ScopePolicy::new(&[test_root()], &tatari_wide_ptns()),
         work_remote_hosts: vec!["github.com".to_string()],

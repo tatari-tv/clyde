@@ -8,10 +8,11 @@ use crate::reconcile::Reconciliation;
 use crate::report::{Report, SCHEMA_VERSION, SessionEntry};
 use crate::summarize;
 use crate::{OutputDest, RunResult};
-use chrono::{DateTime, Utc};
 use claude_pricing::Pricing;
 use common::proc::run_bounded;
+use common::time::TimestampExt;
 use eyre::{Context, Result, bail};
+use jiff::Timestamp;
 use log::debug;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -394,7 +395,7 @@ fn write_local_pdf(markdown: &str, report: &Report, cfg: &RenderConfig) -> Resul
 }
 
 pub(crate) fn default_output_path(report: &Report, format: Format) -> std::path::PathBuf {
-    let prefix = report.since.format("%Y-%m");
+    let prefix = report.since.strftime("%Y-%m");
     let ext = match format {
         Format::Pdf => "pdf",
         Format::Html | Format::MarqueeHtml => "html",
@@ -757,10 +758,10 @@ fn build_basis(pricing: &Pricing) -> Basis {
 struct PeriodView {
     since: String,
     until: String,
-    /// INCLUSIVE calendar date-span count (design "by-day, corrected"): `num_days() + 1` between
+    /// INCLUSIVE calendar date-span count (design "by-day, corrected"): the day difference plus 1, between
     /// `since` and `until`'s dates, e.g. June 26 -> July 25 = 30. This is the same count `by-day`
     /// zero-fills, so `by-day.len() == period.days` always holds by construction. Previously
-    /// exclusive (`num_days()` alone), which could make `active-days` exceed `days` and print the
+    /// exclusive (the day difference alone), which could make `active-days` exceed `days` and print the
     /// nonsense "Active Days: 30 of 29".
     days: i64,
     /// Count of `aggregates.by-day` rows with `active: true`, NOT the row count -- every calendar
@@ -836,8 +837,10 @@ struct SessionView<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tags: Vec<&'a str>,
     repo: Option<&'a str>,
-    begin: DateTime<Utc>,
-    end: DateTime<Utc>,
+    #[serde(with = "common::time::rfc3339")]
+    begin: Timestamp,
+    #[serde(with = "common::time::rfc3339")]
+    end: Timestamp,
     tokens_human: String,
     spend_display: String,
     /// Raw twin of [`Self::spend_display`] (the session-cost histogram buckets it); `None` for an
@@ -902,7 +905,7 @@ fn build_notes(report: &Report) -> Vec<&str> {
 }
 
 fn build_period_view(report: &Report, aggregates: &Aggregates) -> PeriodView {
-    let days = (report.until.date_naive() - report.since.date_naive()).num_days() + 1;
+    let days = i64::from((report.until.utc_date() - report.since.utc_date()).get_days()) + 1;
     let active_days = aggregates.by_day.iter().filter(|r| r.active).count();
     debug!(
         "render::build_period_view: days={} active-days={} by-day-rows={}",
@@ -911,11 +914,11 @@ fn build_period_view(report: &Report, aggregates: &Aggregates) -> PeriodView {
         aggregates.by_day.len()
     );
     PeriodView {
-        since: report.since.format("%Y-%m-%d").to_string(),
-        until: report.until.format("%Y-%m-%d").to_string(),
+        since: report.since.strftime("%Y-%m-%d").to_string(),
+        until: report.until.strftime("%Y-%m-%d").to_string(),
         days,
         active_days,
-        generated: report.generated.format("%Y-%m-%d").to_string(),
+        generated: report.generated.strftime("%Y-%m-%d").to_string(),
     }
 }
 
@@ -1127,7 +1130,7 @@ fn write_pdf(markdown: &str, output: &Path, pdf_engine: &str) -> Result<()> {
 /// Marquee post title / slug seed, derived from the report's period so a temp-dir name never
 /// leaks into the published slug (e.g. `claude-report-2026-07`).
 fn marquee_title(report: &Report) -> String {
-    format!("claude-report-{}", report.since.format("%Y-%m"))
+    format!("claude-report-{}", report.since.strftime("%Y-%m"))
 }
 
 /// Write the rendered markdown as `index.md` in a temp dir and publish it to marquee, letting the
@@ -1152,8 +1155,8 @@ fn marquee_description(report: &Report) -> String {
     let plural = |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
     format!(
         "Claude Code usage, {} to {}: {} across {} {} in {} {}",
-        report.since.format("%Y-%m-%d"),
-        report.until.format("%Y-%m-%d"),
+        report.since.strftime("%Y-%m-%d"),
+        report.until.strftime("%Y-%m-%d"),
         totals.spend,
         totals.sessions,
         plural(totals.sessions, "session", "sessions"),

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use common::time::day_span;
+use jiff::ZonedDateTime;
 use std::fs;
 use std::path::Path;
 
@@ -196,13 +198,13 @@ fn daily_weekly_and_worst_see_the_staged_root_without_double_counting() {
     assert_eq!(sessions.len(), 3, "three distinct sessions, none duplicated");
 
     // The files were just written, so every session's `last_active` is today.
-    let today = chrono::Local::now().date_naive();
+    let today = ZonedDateTime::now().date();
 
     let daily = crate::rollup::daily(&sessions, today, today);
     let daily_sessions: usize = daily.iter().map(|p| p.session_count).sum();
     assert_eq!(daily_sessions, 3, "daily counts all three exactly once: {daily:?}");
 
-    let weekly = crate::rollup::weekly(&sessions, today - chrono::Duration::days(6), today);
+    let weekly = crate::rollup::weekly(&sessions, today - day_span(6), today);
     let weekly_sessions: usize = weekly.iter().map(|p| p.session_count).sum();
     assert_eq!(weekly_sessions, 3, "weekly counts all three exactly once: {weekly:?}");
 

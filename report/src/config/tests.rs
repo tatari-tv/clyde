@@ -118,7 +118,7 @@ fn collect_accepts_relative_span_since() {
         min_enrichment: None,
     };
     let cfg = collect_config_from_args(args, DateTz::Utc, DEFAULT_MIN_ENRICHMENT).unwrap();
-    assert!(cfg.since < Utc::now());
+    assert!(cfg.since < Timestamp::now());
 }
 
 #[test]
@@ -154,12 +154,14 @@ fn collect_rejects_garbage_since() {
 #[test]
 fn first_of_month_local_midnight_is_first() {
     let dt = first_of_month_local_midnight();
-    let local = dt.with_timezone(&Local);
+    let local = dt.to_zoned_datetime(TimeZone::system());
     assert_eq!(local.day(), 1);
     assert_eq!(local.hour(), 0);
 }
 
-use chrono::{Local, Timelike};
+use common::time::TimestampExt;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::ENV_LOCK;
 

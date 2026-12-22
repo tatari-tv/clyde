@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use log::{trace, warn};
 use serde::Deserialize;
 
@@ -19,7 +19,7 @@ pub struct TokenUsage {
 #[derive(Debug, Clone)]
 pub struct AssistantEntry {
     pub session_id: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub model: String,
     pub usage: TokenUsage,
     pub message_id: Option<String>,
@@ -160,7 +160,7 @@ fn convert_raw_entry(raw: RawEntry) -> Option<AssistantEntry> {
             return None;
         }
     };
-    let timestamp = match timestamp_str.parse::<DateTime<Utc>>() {
+    let timestamp = match timestamp_str.parse::<Timestamp>() {
         Ok(t) => t,
         Err(e) => {
             trace!(

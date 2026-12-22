@@ -26,9 +26,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use common::repo::{ProbeOutcome, RepoSource, Resolved, Resolver};
 use eyre::Result;
+use jiff::Timestamp;
 use log::{debug, info};
 use session::parse::SessionGroups;
 use session::{parse, scan};
@@ -279,7 +279,7 @@ fn apply_chain(
     // `Db::record_probe` writes only for a CONCLUSIVE outcome and refuses everything else, so a
     // `safe.directory` refusal, a vanished drive, a blocked root, or a containment rejection records
     // nothing and locks nothing out.
-    db.record_probe(session_id, if_cwd, &probe, Utc::now())?;
+    db.record_probe(session_id, if_cwd, &probe, Timestamp::now())?;
     // Persist the HOST alongside, when the probe resolved one. Without it a later host-policy change
     // could only be applied by a live reprobe, which is the retro-observation defect the probe record
     // exists to close. Rows indexed before v13 keep a NULL host and are handled strip-only. The slug
@@ -300,7 +300,7 @@ fn apply_chain(
     // latest-observation-wins, so a path deleted and re-cloned as a different repo self-corrects
     // (see the design doc's "opposite write policies").
     if resolved.source == RepoSource::GitOrigin {
-        db.record_repo_path(&cwd.to_string_lossy(), &resolved.repo, Utc::now())?;
+        db.record_repo_path(&cwd.to_string_lossy(), &resolved.repo, Timestamp::now())?;
     }
     Ok(())
 }
@@ -329,7 +329,7 @@ pub struct DestFacts {
 }
 
 impl DestFacts {
-    fn from_observation(observation: Observation, now: DateTime<Utc>) -> Self {
+    fn from_observation(observation: Observation, now: Timestamp) -> Self {
         let Observation { probe, resolved } = observation;
         let repo_probe = probe.is_conclusive_negative().then(|| probe.stamp(now));
         let repo_host = probe.resolved_host().map(str::to_string);
@@ -375,7 +375,7 @@ pub fn destination_facts(
     session_id: &str,
     cwd: &Path,
     roots: &[PathBuf],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<DestFacts> {
     debug!(
         "index::destination_facts: session_id={session_id} cwd={} roots={}",

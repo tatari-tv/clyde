@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::model::SessionFileKind;
+use common::time::TimestampExt;
 use std::fs;
 use tempfile::TempDir;
 

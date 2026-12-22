@@ -42,10 +42,10 @@ use crate::render::facts::RenderContext;
 use crate::report::Report;
 use crate::summarize::CliTransport;
 use crate::{OutputDest, RunResult};
-use chrono::{DateTime, Utc};
 use claude_pricing::Pricing;
 use eyre::{Context, Result, bail};
 use fixture::{Dimension, Fixture};
+use jiff::Timestamp;
 use judge::Verdict;
 use log::debug;
 use mechanical::{Finding, Ground};
@@ -199,7 +199,8 @@ pub(crate) struct Guards {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct EvalReport {
-    pub generated: DateTime<Utc>,
+    #[serde(with = "common::time::rfc3339")]
+    pub generated: Timestamp,
     pub judge_model: String,
     pub pricing_basis: String,
     pub fixtures: Vec<FixtureOutcome>,
@@ -246,7 +247,7 @@ pub(crate) fn run(cfg: &EvalConfig, pricing: &Pricing) -> Result<RunResult> {
 
     let passed = outcomes.iter().all(|o| o.passed);
     let report = EvalReport {
-        generated: Utc::now(),
+        generated: Timestamp::now(),
         judge_model: cfg.judge_model.clone(),
         pricing_basis: format!("embedded pricing feed, data-version {}", feed_version(pricing)),
         fixtures: outcomes,

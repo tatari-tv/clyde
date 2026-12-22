@@ -30,10 +30,11 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::OnceLock;
 
-use chrono::{DateTime, Utc};
 use claude_pricing::TokenUsage;
 use common::metrics::TokenTotals;
+use common::time::{TimestampExt, parse_rfc3339};
 use eyre::{Context, Result};
+use jiff::Timestamp;
 use log::{debug, trace, warn};
 use regex::Regex;
 use serde::{Deserialize, Deserializer};
@@ -134,10 +135,10 @@ pub struct FileEfficiency {
     /// The earliest record `timestamp` in the file, any record type. `fold` takes the minimum across
     /// a session's files as the session's begin, the same MIN the catalog's `created` is
     /// (`session::parse`), so an undated turn lands on the day the report calls the begin day.
-    pub earliest: Option<DateTime<Utc>>,
+    pub earliest: Option<Timestamp>,
     /// The file's modification time, the begin fallback for a session with no timestamp anywhere
     /// (the catalog falls back to the latest file mtime, `modified`, in exactly that case).
-    pub mtime: Option<DateTime<Utc>>,
+    pub mtime: Option<Timestamp>,
     /// Per-scope tokens from usage records that carried no timestamp, held back because their day
     /// is the SESSION's begin day, which one file cannot know. `fold` buckets them once it does.
     pub undated: BTreeMap<Scope, BTreeMap<String, TokenTotals>>,
@@ -204,7 +205,7 @@ struct Record {
     /// cost the record its usage (the line would otherwise fail to parse and be skipped whole), so it
     /// degrades to the undated path, which still counts the tokens.
     #[serde(default, deserialize_with = "lenient_timestamp")]
-    timestamp: Option<DateTime<Utc>>,
+    timestamp: Option<Timestamp>,
 }
 
 impl Record {
@@ -233,16 +234,12 @@ impl Record {
 }
 
 /// Parse an RFC 3339 `timestamp`, mapping any non-string or unparseable value to `None`.
-fn lenient_timestamp<'de, D>(deserializer: D) -> std::result::Result<Option<DateTime<Utc>>, D::Error>
+fn lenient_timestamp<'de, D>(deserializer: D) -> std::result::Result<Option<Timestamp>, D::Error>
 where
     D: Deserializer<'de>,
 {
     let raw = Option::<Value>::deserialize(deserializer)?;
-    let parsed = raw
-        .as_ref()
-        .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc));
+    let parsed = raw.as_ref().and_then(Value::as_str).and_then(|s| parse_rfc3339(s).ok());
     if parsed.is_none() && raw.as_ref().is_some_and(|v| !v.is_null()) {
         trace!("lenient_timestamp: unparseable timestamp {raw:?} treated as undated");
     }
@@ -336,7 +333,7 @@ impl Usage {
 #[derive(Debug, Clone)]
 struct MessageUsage {
     scope: Scope,
-    timestamp: Option<DateTime<Utc>>,
+    timestamp: Option<Timestamp>,
     model: String,
     attribution_skill: Option<String>,
     attribution_mcp_tool: Option<String>,
@@ -429,7 +426,7 @@ pub struct GroupSeen {
 struct PendingMcp {
     key: String,
     scope: Scope,
-    called_at: Option<DateTime<Utc>>,
+    called_at: Option<Timestamp>,
 }
 
 impl GroupSeen {
@@ -490,7 +487,7 @@ pub fn extract(path: &Path, group: &mut GroupSeen) -> Result<FileEfficiency> {
     let reader = BufReader::new(file);
 
     let mut out = FileEfficiency {
-        mtime: Some(mtime.into()),
+        mtime: Timestamp::try_from(mtime).ok(),
         ..FileEfficiency::default()
     };
     let mut line_no: u64 = 0;
@@ -818,7 +815,7 @@ fn apply_usage(turn: &MessageUsage, raw: &mut RawCounters) -> Option<(String, To
     let cost = raw.add_usage(model, token_usage);
     let undated = match turn.timestamp {
         Some(ts) => {
-            raw.bucket_usage(ts.date_naive(), model, token_usage);
+            raw.bucket_usage(ts.utc_date(), model, token_usage);
             None
         }
         None => Some((model.to_string(), token_usage.clone())),
@@ -1099,7 +1096,7 @@ fn time_result(block: &Value, record: &Record, out: &mut FileEfficiency, group: 
         );
         return;
     };
-    let gap_ms = (answered_at - called_at).num_milliseconds();
+    let gap_ms = answered_at.duration_since(called_at).as_millis();
     let Ok(gap_ms) = u64::try_from(gap_ms) else {
         warn!(
             "time_result: scope={:?} {} id={id} result is {gap_ms}ms BEFORE its call (counted, not timed)",

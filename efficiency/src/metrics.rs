@@ -13,9 +13,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use chrono::NaiveDate;
 use claude_pricing::{AssistantEntry, Pricing, TokenUsage};
 use common::metrics::TokenTotals;
+use common::time::TimestampExt;
+use jiff::civil::Date;
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 
@@ -156,7 +157,7 @@ pub struct RawCounters {
     /// that absence (`json_extract(efficiency_json, '$.aggregate.raw."by-day"') IS NULL`) to find the
     /// rows a reindex should bucket. An empty map on a session with tokens would read as "bucketed".
     #[serde(default)]
-    pub by_day: BTreeMap<NaiveDate, BTreeMap<String, TokenTotals>>,
+    pub by_day: BTreeMap<Date, BTreeMap<String, TokenTotals>>,
     /// Tokens/`$` grouped by `attributionSkill`.
     pub by_skill: BTreeMap<String, WorkloadCost>,
     /// Tokens/`$` grouped by `attributionMcpTool`.
@@ -308,7 +309,7 @@ impl RawCounters {
     /// Put one turn's usage in its day's bucket ([`Self::by_day`]). Separate from
     /// [`add_usage`](Self::add_usage) because the day is not always known when the turn is read: a
     /// record with no timestamp is held back and bucketed on the session's begin day by `fold`.
-    pub fn bucket_usage(&mut self, day: NaiveDate, model: &str, usage: &TokenUsage) {
+    pub fn bucket_usage(&mut self, day: Date, model: &str, usage: &TokenUsage) {
         self.by_day
             .entry(day)
             .or_default()
@@ -319,7 +320,7 @@ impl RawCounters {
 
     /// Fold a whole per-model split into one day's bucket. The undated-turn path: `fold` carries the
     /// held-back tokens here once it knows the session's begin day.
-    pub fn bucket_totals(&mut self, day: NaiveDate, by_model: &BTreeMap<String, TokenTotals>) {
+    pub fn bucket_totals(&mut self, day: Date, by_model: &BTreeMap<String, TokenTotals>) {
         let bucket = self.by_day.entry(day).or_default();
         for (model, totals) in by_model {
             bucket.entry(model.clone()).or_default().merge(totals);
@@ -349,7 +350,7 @@ impl RawCounters {
     /// and buckets it on its own timestamp's UTC day.
     pub fn add_entry(&mut self, entry: &AssistantEntry) {
         let _ = self.add_usage(&entry.model, &entry.usage);
-        self.bucket_usage(entry.timestamp.date_naive(), &entry.model, &entry.usage);
+        self.bucket_usage(entry.timestamp.utc_date(), &entry.model, &entry.usage);
     }
 
     /// Union `other` into `self` (the Aggregation invariant's additive step): scalar counters add,

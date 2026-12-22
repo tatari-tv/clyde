@@ -8,8 +8,9 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use common::time::TimestampExt;
 use eyre::Result;
+use jiff::Timestamp;
 use log::{debug, trace};
 use rusqlite::{OptionalExtension, params};
 
@@ -22,7 +23,7 @@ pub struct SkipKey {
     /// The stored transcript mtime. `None` only when the stored value is unparseable (which
     /// `parse_dt` warns about); such a row can never match the parsed mtime, so it re-upserts through
     /// the content arm rather than being skipped on a corrupt comparison.
-    pub modified: Option<DateTime<Utc>>,
+    pub modified: Option<Timestamp>,
     /// The `session::PARSE_VERSION` the row's parse-derived columns were written at. `None` for a row
     /// written before schema v11, which makes it a backfill candidate exactly once.
     pub parse_version: Option<i64>,
@@ -33,7 +34,7 @@ impl SkipKey {
     /// parse-derived columns at the current `session::PARSE_VERSION`. The single predicate behind
     /// both [`Db::upsert_session`]'s `SkippedUnchanged` arm and the reindex's pre-parse skip, so the
     /// two can never disagree about which sessions are unchanged.
-    pub fn is_unchanged(&self, modified: DateTime<Utc>) -> bool {
+    pub fn is_unchanged(&self, modified: Timestamp) -> bool {
         self.modified == Some(modified) && self.parse_version == Some(session::PARSE_VERSION)
     }
 }
@@ -231,7 +232,7 @@ impl Db {
 pub struct ParseDerivedWrite {
     pub session_id: String,
     /// MAX message timestamp, or `None` when no record carried a parseable `timestamp`.
-    pub activity_at: Option<DateTime<Utc>>,
+    pub activity_at: Option<Timestamp>,
     /// The re-derived display title (`session::ParsedSession::title`), or `None` when the session has
     /// no titleable source at all.
     pub title: Option<String>,
@@ -239,5 +240,5 @@ pub struct ParseDerivedWrite {
     pub first_prompt: Option<String>,
     /// The parsed transcript mtime the values above were derived from, stored exactly as
     /// `Db::upsert_session` stores `modified`. The write applies only while the row still carries it.
-    pub modified: DateTime<Utc>,
+    pub modified: Timestamp,
 }

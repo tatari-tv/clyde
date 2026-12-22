@@ -24,8 +24,10 @@
 use crate::cents::round_cents;
 use crate::fmt::{format_optional_usd, format_usd, format_usd_signed};
 use crate::report::Report;
-use chrono::{DateTime, NaiveDate, Utc};
+use common::time::TimestampExt;
 use eyre::{Context, Result, bail};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use log::{debug, trace};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -89,10 +91,10 @@ struct CostRecord {
     /// `results[]` and stamps the bucket's window onto every row. NULL on every `user-cost` row: the
     /// per-user endpoints return one row per member for the WHOLE window and leave both timestamps
     /// unset. See [`window`] for what verifies the period in that case.
-    #[serde(default)]
-    starting_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    ending_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "common::time::rfc3339::option")]
+    starting_at: Option<Timestamp>,
+    #[serde(default, with = "common::time::rfc3339::option")]
+    ending_at: Option<Timestamp>,
     /// The org member this row belongs to. Present on every `user-cost` row and absent from every
     /// org-wide `cost` row, which is exactly how [`fold`] tells the two exports apart.
     #[serde(default)]
@@ -409,7 +411,7 @@ fn operator_rows<'a>(records: &'a [CostRecord], operator: &str, export_path: &Pa
 ///    provenance from the same tool, not a guess -- but it does mean a renamed export cannot be
 ///    verified, so an unnameable window is a hard error rather than an unchecked comparison.
 fn window(records: &[CostRecord], export_path: &Path, report: &Report) -> Result<String> {
-    let stamped: Vec<(DateTime<Utc>, DateTime<Utc>)> = records
+    let stamped: Vec<(Timestamp, Timestamp)> = records
         .iter()
         .filter_map(|r| Some((r.starting_at?, r.ending_at?)))
         .collect();
@@ -434,7 +436,7 @@ fn window(records: &[CostRecord], export_path: &Path, report: &Report) -> Result
                 report.until.to_rfc3339()
             );
         }
-        return Ok(display_window(start.date_naive(), end.date_naive()));
+        return Ok(display_window(start.utc_date(), end.utc_date()));
     }
 
     let (start, end) = filename_window(export_path).ok_or_else(|| {
@@ -447,7 +449,7 @@ fn window(records: &[CostRecord], export_path: &Path, report: &Report) -> Result
             export_path.display()
         )
     })?;
-    let (want_start, want_end) = (report.since.date_naive(), report.until.date_naive());
+    let (want_start, want_end) = (report.since.utc_date(), report.until.utc_date());
     if start != want_start || end != want_end {
         bail!(
             "--reconcile export window [{start} .. {end}], read from the filename {}, does not \
@@ -462,11 +464,11 @@ fn window(records: &[CostRecord], export_path: &Path, report: &Report) -> Result
 /// The last two `YYYY-MM-DD` dates in the file's name, which is where
 /// `pull-usage-report.py --output`'s default puts the window it requested. The LAST two, so a
 /// directory or a prefix carrying a date of its own cannot displace the real pair.
-fn filename_window(export_path: &Path) -> Option<(NaiveDate, NaiveDate)> {
+fn filename_window(export_path: &Path) -> Option<(Date, Date)> {
     let name = export_path.file_name()?.to_str()?;
-    let dates: Vec<NaiveDate> = date_pattern()
+    let dates: Vec<Date> = date_pattern()
         .find_iter(name)
-        .filter_map(|m| NaiveDate::parse_from_str(m.as_str(), "%Y-%m-%d").ok())
+        .filter_map(|m| Date::strptime("%Y-%m-%d", m.as_str()).ok())
         .collect();
     let end = *dates.last()?;
     let start = *dates.get(dates.len().checked_sub(2)?)?;
@@ -479,7 +481,7 @@ fn date_pattern() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\d{4}-\d{2}-\d{2}").expect("the export-filename date pattern is a valid regex"))
 }
 
-fn display_window(start: NaiveDate, end: NaiveDate) -> String {
+fn display_window(start: Date, end: Date) -> String {
     format!("{start} to {end}")
 }
 

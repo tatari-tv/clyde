@@ -8,8 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use common::time::TimestampExt;
 use eyre::Result;
+use jiff::Timestamp;
 use log::{debug, trace, warn};
 use rusqlite::{OptionalExtension, params};
 
@@ -247,7 +248,7 @@ impl Db {
     /// This is the enrichment writer -- deliberately NOT [`Self::upsert_session`], which *preserves*
     /// `tags`/`summary` across reindex (so the parser can never clobber enrichment) and therefore
     /// cannot also be the thing that writes them.
-    pub fn set_enrichment(&self, session_id: &str, e: &EnrichSuccess<'_>, now: DateTime<Utc>) -> Result<bool> {
+    pub fn set_enrichment(&self, session_id: &str, e: &EnrichSuccess<'_>, now: Timestamp) -> Result<bool> {
         debug!(
             "Db::set_enrichment: session_id={} scope={} model={} prompt_version={} redactions={} tokens_in={} tokens_out={} overwrite_tags={}",
             session_id,
@@ -411,7 +412,7 @@ impl Db {
     /// orchestrator's job, so personal sessions still surface to be recorded skipped.
     pub fn enrich_candidates(
         &self,
-        dormant_before: Option<DateTime<Utc>>,
+        dormant_before: Option<Timestamp>,
         prompt_version: i64,
         max_attempts: i64,
         all: bool,

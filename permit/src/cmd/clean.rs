@@ -22,6 +22,8 @@ pub fn run_clean(store: &EventStore, older_than_days: u32, dry_run: bool) -> Res
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use common::time::TimestampExt;
+    use jiff::Timestamp;
 
     #[test]
     fn clean_dry_run_no_panic() {
@@ -49,7 +51,7 @@ mod tests {
         // Insert a recent event
         store
             .insert_event(
-                &chrono::Utc::now().to_rfc3339(),
+                &Timestamp::now().to_rfc3339(),
                 "s2",
                 "Bash",
                 "new-command",

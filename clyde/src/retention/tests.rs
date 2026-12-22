@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use common::time::{day_span, parse_rfc3339};
+use jiff::Timestamp;
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
@@ -181,19 +183,15 @@ fn an_unknown_window_falls_back_to_seven_days() {
 
 #[test]
 fn stage_cutoff_is_now_less_the_stage_after_span() {
-    let now = DateTime::parse_from_rfc3339("2026-12-07T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let want = DateTime::parse_from_rfc3339("2025-12-14T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let now = parse_rfc3339("2026-12-07T00:00:00Z").unwrap();
+    let want = parse_rfc3339("2025-12-14T00:00:00Z").unwrap();
     assert_eq!(set(365).stage_cutoff(now), want);
 }
 
 #[test]
-fn a_window_too_large_for_chrono_stages_nothing() {
-    let now = Utc::now();
-    assert_eq!(set(u64::MAX).stage_cutoff(now), DateTime::<Utc>::MIN_UTC);
+fn a_window_too_large_for_a_timestamp_stages_nothing() {
+    let now = Timestamp::now();
+    assert_eq!(set(u64::MAX).stage_cutoff(now), Timestamp::MIN);
 }
 
 /// A project dir under `root` whose `.claude/<file>` sets `body`.
@@ -493,26 +491,14 @@ fn an_unreadable_catalog_still_stages_on_the_readable_user_and_clone_windows() {
         "settings.json",
         r#"{"cleanupPeriodDays": 9}"#,
     );
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     let with_clone = catalog_unreadable_cutoff_in(&managed, Some(&home), std::slice::from_ref(&roots), now);
-    assert_eq!(
-        with_clone,
-        now - chrono::Duration::days(2),
-        "the clone's 9d window stages after 2d"
-    );
+    assert_eq!(with_clone, now - day_span(2), "the clone's 9d window stages after 2d");
     let user_only = catalog_unreadable_cutoff_in(&managed, Some(&home), &[], now);
-    assert_eq!(
-        user_only,
-        now - chrono::Duration::days(3),
-        "the user's 10d window stages after 3d"
-    );
+    assert_eq!(user_only, now - day_span(3), "the user's 10d window stages after 3d");
     let nothing = catalog_unreadable_cutoff_in(&managed, None, &[], now);
-    assert_eq!(
-        nothing,
-        now - chrono::Duration::days(7),
-        "no readable window: the 7d fallback"
-    );
+    assert_eq!(nothing, now - day_span(7), "no readable window: the 7d fallback");
 }
 
 #[test]

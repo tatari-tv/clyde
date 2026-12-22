@@ -26,6 +26,8 @@
 //! The module is PURE with respect to the catalog: rule 2's map arrives through the [`PathMap`]
 //! port as a generic, so nothing here links SQLite and the tests need nothing but a `BTreeMap`.
 
+use crate::time::{TimestampExt, parse_rfc3339};
+use jiff::Timestamp;
 use log::{debug, trace, warn};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -531,7 +533,7 @@ impl ProbeOutcome {
     /// Does NOT check [`Self::is_conclusive_negative`]. Which outcomes may be PERSISTED is the
     /// column's write policy and belongs at the write (`Db::record_probe` enforces it, so a future
     /// caller cannot reintroduce a `Blocked` stamp); this function only renders.
-    pub fn stamp(&self, now: chrono::DateTime<chrono::Utc>) -> String {
+    pub fn stamp(&self, now: Timestamp) -> String {
         format!("{}@{}", self.as_str(), now.to_rfc3339())
     }
 
@@ -567,7 +569,7 @@ impl ProbeOutcome {
         // compared it, and handing the classifier a clock it does not need is how a time-based rule
         // gets written by accident.
         let (token, stamped_at) = stamp.split_once('@')?;
-        chrono::DateTime::parse_from_rfc3339(stamped_at).ok()?;
+        parse_rfc3339(stamped_at).ok()?;
         match token {
             "no-origin" => Some(Self::NoOrigin),
             "not-a-repo" => Some(Self::NotARepo),

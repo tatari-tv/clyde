@@ -2,11 +2,12 @@
 
 use super::*;
 use crate::report::{ModelTokens, SessionEntry, Totals};
-use chrono::{DateTime, Utc};
 use claude_pricing::Pricing;
 use efficiency::{RawCounters, SessionEfficiency, finalize};
+use jiff::Timestamp;
+use jiff::civil::Date;
 
-fn ts(s: &str) -> DateTime<Utc> {
+fn ts(s: &str) -> Timestamp {
     s.parse().unwrap()
 }
 
@@ -40,7 +41,7 @@ fn tokens(total: u64, spend_usd: Option<f64>) -> ModelTokens {
 fn entry(
     title: Option<&str>,
     repo: Option<&str>,
-    begin: DateTime<Utc>,
+    begin: Timestamp,
     model: &str,
     total_tokens: u64,
     spend_usd: Option<f64>,
@@ -305,7 +306,7 @@ fn bucketed(begin: &str, days: &[(&str, &str, u64, i64)]) -> SessionEntry {
         0,
         Some(total_cents as f64 / 100.0),
     );
-    let mut by_day: BTreeMap<chrono::NaiveDate, BTreeMap<String, crate::report::DayModel>> = BTreeMap::new();
+    let mut by_day: BTreeMap<Date, BTreeMap<String, crate::report::DayModel>> = BTreeMap::new();
     e.models.clear();
     for (day, model, cache_read, cents) in days {
         by_day.entry(day.parse().unwrap()).or_default().insert(

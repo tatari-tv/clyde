@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use chrono::Utc;
+use jiff::Timestamp;
 use tempfile::TempDir;
 
 // ---------------------------------------------------------------------------
@@ -29,7 +29,7 @@ fn base_record(transcript_path: PathBuf) -> SessionRecord {
         n_msgs: 0,
         created: None,
         activity_at: None,
-        modified: Utc::now(),
+        modified: Timestamp::now(),
         cost: None,
         host: "testhost".to_string(),
         archived: false,

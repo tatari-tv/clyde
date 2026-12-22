@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::checkout::Matrix;
+use crate::time::parse_rfc3339;
 use std::process::Command;
 use tempfile::TempDir;
 
@@ -1265,9 +1266,7 @@ fn an_intact_linked_worktree_is_not_reported_as_an_orphan() {
 /// BITES: delete either arm and its row fails; change the writer's format and every row fails.
 #[test]
 fn from_stamp_round_trips_every_token_record_probe_can_write() {
-    let now = chrono::DateTime::parse_from_rfc3339("2026-08-01T12:00:00+00:00")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let now = parse_rfc3339("2026-08-01T12:00:00+00:00").unwrap();
     for outcome in [ProbeOutcome::NoOrigin, ProbeOutcome::NotARepo] {
         assert!(
             outcome.is_conclusive_negative(),

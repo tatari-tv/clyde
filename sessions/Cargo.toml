@@ -10,7 +10,7 @@ description = "clyde navigational layer: index, FTS5, search/ls/open over Claude
 workspace = true
 
 [dependencies]
-chrono = { version = "0.4.45", features = ["serde"] }
+jiff = { workspace = true }
 common = { path = "../common" }
 eyre = "0.6.12"
 gethostname = "1.1.0"

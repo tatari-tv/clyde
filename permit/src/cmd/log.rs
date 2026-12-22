@@ -1,4 +1,6 @@
+use common::time::TimestampExt;
 use eyre::Result;
+use jiff::Timestamp;
 use serde_json::json;
 use std::io::Read;
 
@@ -46,7 +48,7 @@ pub fn run_log(store: &EventStore, rules: &Rules) -> Result<LogResult> {
     let normalized = normalize_tool_input(&payload.tool_name, &payload.tool_input);
     let raw_input = serde_json::to_string(&payload.tool_input)?;
     let session_id = payload.session_id.as_deref().unwrap_or("unknown");
-    let timestamp = chrono::Utc::now().to_rfc3339();
+    let timestamp = Timestamp::now().to_rfc3339();
     let tier = rules.classify_tool_input(&payload.tool_name, &normalized);
 
     store.insert_event(
@@ -134,7 +136,7 @@ mod tests {
         let normalized = normalize_tool_input(&payload.tool_name, &payload.tool_input);
         let raw_input = serde_json::to_string(&payload.tool_input).expect("serialize");
         let session_id = payload.session_id.as_deref().unwrap_or("unknown");
-        let timestamp = chrono::Utc::now().to_rfc3339();
+        let timestamp = Timestamp::now().to_rfc3339();
         let tier = rules.classify_tool_input(&payload.tool_name, &normalized);
 
         store

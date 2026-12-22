@@ -42,7 +42,7 @@ fn record(cwd: &str, project_dir: &str, transcript: &str) -> SessionRecord {
         n_msgs: 0,
         created: None,
         activity_at: None,
-        modified: Utc::now(),
+        modified: Timestamp::now(),
         cost: None,
         host: "testhost".to_string(),
         archived: false,
@@ -355,7 +355,7 @@ fn gate_fixture() -> (tempfile::TempDir, Db, Plan) {
     sessions::reindex(&db, &projects, &roots).unwrap();
 
     write_evidence(&db, &[], 0);
-    let facts = sessions::destination_facts(&db, GATE_SID, &target, &roots, Utc::now()).unwrap();
+    let facts = sessions::destination_facts(&db, GATE_SID, &target, &roots, Timestamp::now()).unwrap();
     let mut hosts = HostPolicy::with_resolver(&[], NoAliases);
     check_scope(&db, GATE_SID, &target, &facts, &policy, &mut hosts).unwrap();
 

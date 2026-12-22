@@ -7,9 +7,9 @@
 use crate::OutputDest;
 use crate::config::{CollectConfig, Config, Output, ResolvedCommand};
 use crate::report::Report;
-use chrono::{DateTime, Utc};
 use claude_pricing::{Pricing, TokenUsage};
 use efficiency::{Outcomes, RawCounters, SessionEfficiency, finalize};
+use jiff::Timestamp;
 use session::ParsedSession;
 use sessions::{Db, EfficiencyWrite};
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use tempfile::TempDir;
 const SID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 const SID_B: &str = "8b21c34d-1e22-4f5a-b91c-1234567890ab";
 
-fn dt(s: &str) -> DateTime<Utc> {
+fn dt(s: &str) -> Timestamp {
     s.parse().unwrap()
 }
 

@@ -31,7 +31,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::Deserialize;
 use tempfile::TempDir;
 
@@ -67,7 +68,7 @@ struct OracleUsage {
 /// One counted entry, priced independently.
 struct OracleEntry {
     session_id: String,
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
     message_id: Option<String>,
     request_id: Option<String>,
     cost: f64,
@@ -138,7 +139,7 @@ fn oracle_parse_file(path: &Path) -> Vec<OracleEntry> {
             Some(s) => s,
             None => continue,
         };
-        let timestamp = match raw.timestamp.and_then(|t| t.parse::<DateTime<Utc>>().ok()) {
+        let timestamp = match raw.timestamp.and_then(|t| t.parse::<Timestamp>().ok()) {
             Some(t) => t,
             None => continue,
         };
@@ -199,7 +200,7 @@ struct OracleResult {
 }
 
 /// Independent recompute: discover -> parse -> window-filter -> dedup -> aggregate.
-fn run_oracle(projects_dir: &Path, start: NaiveDate, end: NaiveDate) -> OracleResult {
+fn run_oracle(projects_dir: &Path, start: Date, end: Date) -> OracleResult {
     let files = oracle_files(projects_dir);
 
     let mut all: Vec<OracleEntry> = Vec::new();
@@ -261,7 +262,7 @@ struct ClydeResult {
 
 /// Drive clyde's real pipeline over the same fixture: its scanner for the file set, and
 /// `compute_summaries` for the aggregation.
-fn run_clyde(projects_dir: &Path, start: NaiveDate, end: NaiveDate) -> ClydeResult {
+fn run_clyde(projects_dir: &Path, start: Date, end: Date) -> ClydeResult {
     let files: Vec<PathBuf> = crate::scanner::find_session_files(projects_dir)
         .unwrap()
         .into_iter()
@@ -303,7 +304,7 @@ fn run_clyde(projects_dir: &Path, start: NaiveDate, end: NaiveDate) -> ClydeResu
 /// and parser extract. Because it trusts clyde's extracted set, it reproduces clyde's reported
 /// total exactly and is BLIND to a file the scanner never discovered -- the failure mode the
 /// level-separated oracle exists to catch.
-fn pure_arithmetic_recheck(projects_dir: &Path, start: NaiveDate, end: NaiveDate) -> f64 {
+fn pure_arithmetic_recheck(projects_dir: &Path, start: Date, end: Date) -> f64 {
     let files = crate::scanner::find_session_files(projects_dir).unwrap();
     let filtered = crate::scanner::filter_by_date_range(&files, start, end);
     let pricing = Pricing::embedded();
@@ -462,11 +463,8 @@ const SUBAGENT_LINES: &[&str] = &[
     r#"{"type":"assistant","sessionId":"session-parent","timestamp":"2026-06-15T11:05:00Z","requestId":"r3","message":{"id":"m3","model":"claude-haiku-4-5","usage":{"input_tokens":1000,"output_tokens":1000}}}"#,
 ];
 
-fn window() -> (NaiveDate, NaiveDate) {
-    (
-        NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
-        NaiveDate::from_ymd_opt(2026, 6, 30).unwrap(),
-    )
+fn window() -> (Date, Date) {
+    (Date::constant(2026, 6, 1), Date::constant(2026, 6, 30))
 }
 
 #[test]

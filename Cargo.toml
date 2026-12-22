@@ -18,7 +18,7 @@ unused_variables = "deny"
 # deps (comfy-table, rasciichart, sparklines, include_dir, gethostname, regex, terminal_size,
 # wait-timeout, mockito, libc, tokio, tracing-subscriber) stay declared in their own manifests.
 [workspace.dependencies]
-chrono = "0.4.45"
+jiff = { version = "1.1.1", features = ["serde"] }
 # wrap_help: detect the terminal width and wrap help to it (pulls in terminal_size). Without it
 # clap wraps at a fixed 100 cols, which overflows ugly on narrow terminals. Feature is additive,
 # so declaring it here unions with each crate's own (derive/env).

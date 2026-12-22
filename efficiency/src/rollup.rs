@@ -6,7 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{Datelike, NaiveDate};
+use common::time::day_span;
+use jiff::civil::Date;
 use log::debug;
 
 use crate::collect::CollectedSession;
@@ -25,11 +26,11 @@ pub struct PeriodEfficiency {
 
 /// Bucket `sessions` by local calendar date into the `[start, end]` window (inclusive), newest
 /// first -- mirrors `cost::compute_summaries`'s day grouping.
-pub fn daily(sessions: &[CollectedSession], start: NaiveDate, end: NaiveDate) -> Vec<PeriodEfficiency> {
+pub fn daily(sessions: &[CollectedSession], start: Date, end: Date) -> Vec<PeriodEfficiency> {
     debug!("rollup::daily: sessions={} start={start} end={end}", sessions.len());
-    let mut buckets: BTreeMap<NaiveDate, (RawCounters, usize)> = BTreeMap::new();
+    let mut buckets: BTreeMap<Date, (RawCounters, usize)> = BTreeMap::new();
     for s in sessions {
-        let date = s.last_active.date_naive();
+        let date = s.last_active.date();
         if date < start || date > end {
             continue;
         }
@@ -42,16 +43,16 @@ pub fn daily(sessions: &[CollectedSession], start: NaiveDate, end: NaiveDate) ->
 
 /// Bucket `sessions` into Sunday-Saturday weeks within `[start, end]`, newest first -- mirrors
 /// `cost::dispatch`'s `Weekly` grouping (`days_since_sunday`).
-pub fn weekly(sessions: &[CollectedSession], start: NaiveDate, end: NaiveDate) -> Vec<PeriodEfficiency> {
+pub fn weekly(sessions: &[CollectedSession], start: Date, end: Date) -> Vec<PeriodEfficiency> {
     debug!("rollup::weekly: sessions={} start={start} end={end}", sessions.len());
-    let mut buckets: BTreeMap<NaiveDate, (RawCounters, usize)> = BTreeMap::new();
+    let mut buckets: BTreeMap<Date, (RawCounters, usize)> = BTreeMap::new();
     for s in sessions {
-        let date = s.last_active.date_naive();
+        let date = s.last_active.date();
         if date < start || date > end {
             continue;
         }
-        let days_since_sunday = date.weekday().num_days_from_sunday() as i64;
-        let week_sunday = date - chrono::Duration::days(days_since_sunday);
+        let days_since_sunday = date.weekday().to_sunday_zero_offset() as i64;
+        let week_sunday = date - day_span(days_since_sunday);
         let bucket = buckets.entry(week_sunday).or_default();
         bucket.0.merge(&s.efficiency.aggregate.raw);
         bucket.1 += 1;
@@ -59,7 +60,7 @@ pub fn weekly(sessions: &[CollectedSession], start: NaiveDate, end: NaiveDate) -
     finalize_buckets(buckets)
 }
 
-fn finalize_buckets(buckets: BTreeMap<NaiveDate, (RawCounters, usize)>) -> Vec<PeriodEfficiency> {
+fn finalize_buckets(buckets: BTreeMap<Date, (RawCounters, usize)>) -> Vec<PeriodEfficiency> {
     buckets
         .into_iter()
         .rev()

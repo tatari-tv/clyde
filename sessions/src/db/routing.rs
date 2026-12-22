@@ -10,10 +10,11 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use common::repo::host::{HostPolicy, HostResolver};
 use common::repo::{ProbeOutcome, RepoSource};
+use common::time::TimestampExt;
 use eyre::{Result, bail};
+use jiff::Timestamp;
 use log::{debug, warn};
 use rusqlite::{OptionalExtension, params};
 use session::{Basis, ScopePolicy};
@@ -64,7 +65,7 @@ impl Db {
         session_id: &str,
         if_cwd: Option<&str>,
         outcome: &ProbeOutcome,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<bool> {
         if !outcome.is_conclusive_negative() {
             debug!(
@@ -239,7 +240,7 @@ impl Db {
         scope: &str,
         reason: &str,
         by: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<bool> {
         if scope != OVERRIDE_WORK && scope != OVERRIDE_PERSONAL {
             bail!("scope override must be `{OVERRIDE_WORK}` or `{OVERRIDE_PERSONAL}`, got {scope:?}");

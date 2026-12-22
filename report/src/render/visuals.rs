@@ -6,7 +6,7 @@
 //! draws these and formats nothing: the HTML backend writes the strings through `text()`/`attr()`
 //! and the geometry through `geom()`, so the licensing test sees every label as it enters the page.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use log::debug;
 
 use super::sections;
@@ -680,7 +680,7 @@ fn build_cache_share(block: &ContextBlock<'_>) -> Option<ShareChart> {
 
 fn build_calendar(block: &ContextBlock<'_>) -> Option<Calendar> {
     let rows = &block.aggregates.by_day;
-    let first = NaiveDate::parse_from_str(&rows.first()?.date, "%Y-%m-%d").ok()?;
+    let first = Date::strptime("%Y-%m-%d", &rows.first()?.date).ok()?;
     let values: Vec<f64> = rows.iter().map(|r| r.spend_raw).collect();
     let laid = calendar::calendar(first, &values)?;
     let cells = laid

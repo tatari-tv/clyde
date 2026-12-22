@@ -9,6 +9,7 @@
 //! Section order and heading text match what `report.pmt` defined, so a downstream reader (and the
 //! eval's mechanical layer) sees the same document shape it always did.
 
+use common::time::TimestampExt;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -931,7 +932,7 @@ fn build_prior_view(
     debug!("document::build_prior_view: path={}", path.display());
     let report = super::load_report(path, "--prior report")?;
 
-    let days = (report.until.date_naive() - report.since.date_naive()).num_days() + 1;
+    let days = i64::from((report.until.utc_date() - report.since.utc_date()).get_days()) + 1;
     let comparable = days == current_days;
     let predates_fields = predates_fidelity_fields(&report).then(|| PRIOR_PREDATES_NOTE.to_string());
     // Aggregated through the SAME `aggregate::compute` as the current period (design Phase 8), so
@@ -953,8 +954,8 @@ fn build_prior_view(
         aggregates.by_org.len()
     );
     Ok(Some(PriorView {
-        since: report.since.format("%Y-%m-%d").to_string(),
-        until: report.until.format("%Y-%m-%d").to_string(),
+        since: report.since.strftime("%Y-%m-%d").to_string(),
+        until: report.until.strftime("%Y-%m-%d").to_string(),
         days,
         comparable,
         predates_fields,

@@ -10,8 +10,8 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
 use eyre::{Result, eyre};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// The frozen `enrich-status` contract vocabulary, modeled as an enum so the WRITER (`enrich.rs` +
@@ -262,7 +262,7 @@ pub struct ExportFilters {
     pub cursor: Option<i64>,
     /// Human-time filter on `modified` (`modified >= since`). Separate from `cursor`; passing both
     /// ANDs them.
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
     /// Substring match against the session's PERSISTED `<org>/<repo>` attribution (the same value
     /// [`ExportRecord::repo`] exports), never against its path. A session the chain resolved from
     /// git origin or files-touched matches here even when its cwd says nothing about the repo.
@@ -281,10 +281,10 @@ pub struct ExportFilters {
 /// (`--dormant-after`), and the host stamped on the envelope.
 #[derive(Debug, Clone)]
 pub struct ExportContext {
-    /// "Now" for `dormant` and `generated-at`. Injected, never `Utc::now()` inside the query.
-    pub now: DateTime<Utc>,
+    /// "Now" for `dormant` and `generated-at`. Injected, never `Timestamp::now()` inside the query.
+    pub now: Timestamp,
     /// The request's `--dormant-after` span; a session is `dormant` when `now - modified` exceeds it.
-    pub dormant_after: chrono::Duration,
+    pub dormant_after: SignedDuration,
     /// The generating machine's hostname, stamped on the envelope.
     pub host: String,
     /// The scope policy (`clyde.yml`'s `repo-roots` and `reposlugs-ptns`), for the scope fallback.

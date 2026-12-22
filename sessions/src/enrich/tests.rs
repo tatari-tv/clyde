@@ -3,8 +3,9 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use common::time::{day_span, parse_rfc3339};
 use eyre::{Result, bail};
+use jiff::{SignedDuration, Timestamp};
 use session::ParsedSession;
 
 use super::*;
@@ -23,8 +24,8 @@ const PERSONAL_CWD: &str = "/home/saidler/repos/scottidler/loopr";
 const UUID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 const UUID_B: &str = "8b21c34d-1e22-4f5a-b91c-1234567890ab";
 
-fn dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+fn dt(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap()
 }
 
 /// The sweep options every test in this file runs with.
@@ -364,7 +365,7 @@ fn seed(n: usize) -> Seeded {
         let parent = write_transcript(tmp.path(), &id, "some work content to enrich");
         let mut rec = parsed_record(tmp.path(), &id, WORK_CWD, &parent);
         // Descending mtime: row 0 is the newest, so it heads the candidate order.
-        rec.modified = dt("2026-06-21T10:00:00Z") - chrono::Duration::minutes(i as i64);
+        rec.modified = dt("2026-06-21T10:00:00Z") - SignedDuration::from_mins(i as i64);
         db.upsert_session(&rec, "desk").unwrap();
         ids.push(id);
     }
@@ -776,7 +777,7 @@ fn a_no_change_skip_leaves_the_export_revision_untouched() {
     let ctx = ExportContext {
         now: dt("2026-07-01T00:00:00Z"),
         host: "desk".into(),
-        dormant_after: chrono::Duration::days(7),
+        dormant_after: day_span(7),
         scope_policy: session::ScopePolicy::new(&[std::path::PathBuf::from("/home/alice/repos")], &tatari_wide_ptns()),
         work_remote_hosts: vec!["github.com".to_string()],
     };

@@ -16,12 +16,14 @@
 
 use crate::cents::{self, round_cents, to_cents};
 use crate::outcome::{self, OutcomeTotals, Outcomes};
-use chrono::{DateTime, NaiveDate, Utc};
 use claude_pricing::Pricing;
 use common::metrics::{TokenTotals, price};
 use common::repo::RepoSource;
+use common::time::TimestampExt;
 use efficiency::{McpCalls, RawCounters, SessionEfficiency, SubagentEfficiency, WorkloadCost, finalize};
 use eyre::{Context, Result, bail};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,10 +59,13 @@ pub const UNKNOWN_AGENT_TYPE: &str = "unknown";
 #[serde(rename_all = "kebab-case")]
 pub struct Report {
     pub schema_version: u32,
-    pub generated: DateTime<Utc>,
+    #[serde(with = "common::time::rfc3339")]
+    pub generated: Timestamp,
     pub host: String,
-    pub since: DateTime<Utc>,
-    pub until: DateTime<Utc>,
+    #[serde(with = "common::time::rfc3339")]
+    pub since: Timestamp,
+    #[serde(with = "common::time::rfc3339")]
+    pub until: Timestamp,
     /// `Some(true)` when collect carried catalog outcomes into this report, `Some(false)` for
     /// `--no-outcomes`, `None` on a pre-Phase-4 JSON. The merge coverage rules key on this flag.
     #[serde(default)]
@@ -122,8 +127,10 @@ pub struct SessionEntry {
     /// observed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_source: Option<String>,
-    pub begin: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    #[serde(with = "common::time::rfc3339")]
+    pub begin: Timestamp,
+    #[serde(with = "common::time::rfc3339")]
+    pub end: Timestamp,
     #[serde(default)]
     pub spend_usd: Option<f64>,
     #[serde(default)]
@@ -140,7 +147,7 @@ pub struct SessionEntry {
     /// `None` when the catalog blob carries no buckets (its transcript was gone when the catalog
     /// learned to bucket); such a session is placed on its begin day and the chart says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by_day: Option<BTreeMap<NaiveDate, BTreeMap<String, DayModel>>>,
+    pub by_day: Option<BTreeMap<Date, BTreeMap<String, DayModel>>>,
     /// Present only when at least one outcome was observed for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcomes: Option<Outcomes>,
@@ -271,8 +278,8 @@ pub struct CollectedSession {
     pub repo: Option<String>,
     /// Which rule produced `repo`; `None` exactly when `repo` is `None`.
     pub repo_source: Option<RepoSource>,
-    pub begin: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub begin: Timestamp,
+    pub end: Timestamp,
     pub jsonl_paths: Vec<PathBuf>,
     /// Parsed from the catalog's `efficiency_json` (Phase 2 shape): the whole-session `aggregate`
     /// drives tokens/cost/curated signals; `subagents` drives agent-type attribution.
@@ -288,8 +295,8 @@ pub struct CollectedSession {
 #[allow(clippy::too_many_arguments)]
 pub fn build_json(
     sessions: &[CollectedSession],
-    since: DateTime<Utc>,
-    until: DateTime<Utc>,
+    since: Timestamp,
+    until: Timestamp,
     host: &str,
     pricing: &Pricing,
     outcomes_enabled: bool,
@@ -323,8 +330,8 @@ pub fn build_json(
 pub fn write_json(
     path: &Path,
     sessions: &[CollectedSession],
-    since: DateTime<Utc>,
-    until: DateTime<Utc>,
+    since: Timestamp,
+    until: Timestamp,
     host: &str,
     pricing: &Pricing,
     outcomes_enabled: bool,
@@ -385,8 +392,8 @@ pub fn write_json(
 #[allow(clippy::too_many_arguments)]
 pub fn build_report(
     sessions: &[CollectedSession],
-    since: DateTime<Utc>,
-    until: DateTime<Utc>,
+    since: Timestamp,
+    until: Timestamp,
     host: &str,
     pricing: &Pricing,
     outcomes_enabled: bool,
@@ -469,7 +476,7 @@ pub fn build_report(
 
     Ok(Report {
         schema_version: SCHEMA_VERSION,
-        generated: Utc::now(),
+        generated: Timestamp::now(),
         host: host.to_string(),
         since,
         until,
@@ -612,15 +619,15 @@ fn day_buckets(
     scope_id: &str,
     raw: &RawCounters,
     models: &BTreeMap<String, ModelTokens>,
-    begin: DateTime<Utc>,
+    begin: Timestamp,
     pricing: &Pricing,
-) -> Option<BTreeMap<NaiveDate, BTreeMap<String, DayModel>>> {
+) -> Option<BTreeMap<Date, BTreeMap<String, DayModel>>> {
     if raw.by_day.is_empty() && raw.total_tokens() > 0 {
         debug!("report::day_buckets: scope={scope_id} has tokens and no buckets (pre-v15 blob)");
         return None;
     }
-    let begin_day = begin.date_naive();
-    let mut out: BTreeMap<NaiveDate, BTreeMap<String, DayModel>> = BTreeMap::new();
+    let begin_day = begin.utc_date();
+    let mut out: BTreeMap<Date, BTreeMap<String, DayModel>> = BTreeMap::new();
     for (day, by_model) in &raw.by_day {
         for (model, t) in by_model.iter().filter(|(_, t)| has_tokens(t)) {
             out.entry(*day).or_default().insert(
@@ -641,7 +648,7 @@ fn day_buckets(
         if cents == 0 {
             continue;
         }
-        let days: Vec<NaiveDate> = out
+        let days: Vec<Date> = out
             .iter()
             .filter(|(_, by_model)| by_model.contains_key(model))
             .map(|(day, _)| *day)

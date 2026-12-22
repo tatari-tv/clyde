@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use eyre::Result;
+use jiff::Timestamp;
 use log::{debug, info, warn};
 
 use crate::db::Db;
@@ -13,7 +13,7 @@ use crate::model::StageStats;
 
 /// Stage every dormant (non-archived) session. With `dormant_before = None`, stages all
 /// non-archived sessions; otherwise only those last modified at or before the cutoff.
-pub fn stage_dormant(db: &Db, dormant_before: Option<DateTime<Utc>>, staged_root: &Path) -> Result<StageStats> {
+pub fn stage_dormant(db: &Db, dormant_before: Option<Timestamp>, staged_root: &Path) -> Result<StageStats> {
     debug!(
         "stage::stage_dormant: dormant_before={:?} staged_root={}",
         dormant_before,

@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::SystemTime;
 
-use chrono::{DateTime, Local};
 use common::EfficiencyConfig;
 use common::repo::SharedResolver;
 use common::scan::{SessionFile, SessionFileKind, find_session_files_with_staged, pricing_files};
 use eyre::{Context, Result};
+use jiff::ZonedDateTime;
 use log::{debug, warn};
 use rayon::prelude::*;
 use sessions::EfficiencyCandidate;
@@ -35,7 +35,7 @@ use crate::score::scored;
 #[derive(Debug, Clone)]
 pub struct CollectedSession {
     pub session_id: String,
-    pub last_active: DateTime<Local>,
+    pub last_active: ZonedDateTime,
     pub efficiency: SessionEfficiency,
     pub outcomes: Outcomes,
 }
@@ -435,7 +435,7 @@ fn build_session(
         .map(|f| f.mtime)
         .max()
         .unwrap_or(SystemTime::UNIX_EPOCH);
-    let last_active: DateTime<Local> = last_active.into();
+    let last_active = ZonedDateTime::try_from(last_active).expect("a file mtime is within year 9999");
 
     let efficiency = scored(fold(session_id, &file_effs), config);
     debug!(

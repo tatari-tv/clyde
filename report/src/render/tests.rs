@@ -3,14 +3,14 @@
 use super::*;
 use crate::config::{Config, RenderConfig, ResolvedCommand};
 use crate::report::{ModelTokens, Report, SessionEntry, Totals};
-use chrono::{DateTime, Utc};
 use claude_pricing::Pricing;
 use common::repo::RepoSource;
 use efficiency::{RawCounters, SessionEfficiency, WorkloadCost, finalize};
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 use tempfile::TempDir;
 
-pub(super) fn ts(s: &str) -> DateTime<Utc> {
+pub(super) fn ts(s: &str) -> Timestamp {
     s.parse().unwrap()
 }
 
@@ -53,8 +53,8 @@ fn empty_efficiency() -> SessionEfficiency {
 fn session_entry(
     title: Option<&str>,
     repo: Option<&str>,
-    begin: DateTime<Utc>,
-    end: DateTime<Utc>,
+    begin: Timestamp,
+    end: Timestamp,
     spend_usd: Option<f64>,
     models: BTreeMap<String, ModelTokens>,
     outcomes: Option<crate::outcome::Outcomes>,
@@ -288,7 +288,7 @@ fn build_context_block_always_carries_the_pricing_basis() {
 /// Success criterion (design Phase 4): `by-day` length equals `period.days` regardless of whether
 /// `--until` was given as a bare date (parses to local midnight, e.g. `2026-04-30T00:00:00Z`) or as
 /// full RFC 3339 with a nonzero time-of-day. Both `period.days` (`render::build_period_view`) and
-/// the `by-day` zero-fill (`aggregate::compute_by_day`) derive their date bounds from `.date_naive()`
+/// the `by-day` zero-fill (`aggregate::compute_by_day`) derive their date bounds from `.utc_date()`
 /// independently, so this asserts they never drift apart even though the two `until` timestamps
 /// differ down to the second.
 #[test]

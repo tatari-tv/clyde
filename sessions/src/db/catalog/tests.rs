@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use common::time::parse_rfc3339;
+use jiff::Timestamp;
 use session::ParsedSession;
 
 use crate::db::{Db, EfficiencyWrite};
@@ -12,8 +13,8 @@ const UUID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 const UUID_B: &str = "8b21c34d-1e22-4f5a-b91c-1234567890ab";
 const UUID_C: &str = "7c19b25e-0d11-4e4b-a82d-2345678901bc";
 
-fn dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+fn dt(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap()
 }
 
 /// A minimal `ParsedSession` with an explicit `modified` (drives the window filter). `created` is

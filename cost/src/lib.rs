@@ -8,9 +8,11 @@
 //! special-casing, logging setup, and the process exit code. The `ccu` compat shim this doc used
 //! to name (`src/bin/ccu.rs`) is gone along with the crate's only `[[bin]]`.
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 use claude_pricing::{Pricing, PricingError, StaleFeedInfo, normalize_model_id};
+use common::time::day_span;
 use eyre::{Context, Result};
+use jiff::civil::Date;
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use log::{debug, info, trace, warn};
 use rayon::prelude::*;
 use std::cmp::Ordering;
@@ -121,10 +123,10 @@ fn setup_logging(log_level: Option<&str>) -> Result<()> {
 fn candidate_wins(
     existing_cost: f64,
     existing_session_id: &str,
-    existing_timestamp: DateTime<Utc>,
+    existing_timestamp: Timestamp,
     candidate_cost: f64,
     candidate_session_id: &str,
-    candidate_timestamp: DateTime<Utc>,
+    candidate_timestamp: Timestamp,
 ) -> bool {
     match candidate_cost.total_cmp(&existing_cost) {
         Ordering::Greater => true,
@@ -202,8 +204,8 @@ fn compute_summaries(
     args: &CostArgs,
     config: &Config,
     pricing: &Pricing,
-    start: NaiveDate,
-    end: NaiveDate,
+    start: Date,
+    end: Date,
     verbose: bool,
     trace_session: Option<&str>,
 ) -> Result<Summaries> {
@@ -295,8 +297,8 @@ fn compute_summaries(
         .collect();
 
     // Group by day and session, compute costs
-    let mut day_costs: BTreeMap<NaiveDate, (f64, HashSet<String>)> = BTreeMap::new();
-    let mut session_costs: BTreeMap<String, (f64, usize, DateTime<Utc>)> = BTreeMap::new();
+    let mut day_costs: BTreeMap<Date, (f64, HashSet<String>)> = BTreeMap::new();
+    let mut session_costs: BTreeMap<String, (f64, usize, Timestamp)> = BTreeMap::new();
 
     let mut warned_models: HashSet<String> = HashSet::new();
 
@@ -309,9 +311,9 @@ fn compute_summaries(
     // total order (see `candidate_wins`) so per-session attribution is stable across runs.
     struct DedupedEntry {
         cost: f64,
-        date: NaiveDate,
+        date: Date,
         session_id: String,
-        timestamp: DateTime<Utc>,
+        timestamp: Timestamp,
     }
     let mut deduped: HashMap<(String, Option<String>), DedupedEntry> = HashMap::new();
     let mut no_mid_entries: Vec<DedupedEntry> = Vec::new();
@@ -518,11 +520,10 @@ fn format_unknown_models_banner(models: &[String]) -> String {
     )
 }
 
-fn subtract_months(date: NaiveDate, n: u32) -> NaiveDate {
-    let total_months = date.year() * 12 + date.month() as i32 - 1 - n as i32;
-    let target_year = total_months.div_euclid(12);
-    let target_month = (total_months.rem_euclid(12) + 1) as u32;
-    NaiveDate::from_ymd_opt(target_year, target_month, 1).expect("valid date")
+fn subtract_months(date: Date, n: u32) -> Date {
+    date.first_of_month()
+        .checked_sub(i64::from(n).months())
+        .expect("valid date")
 }
 
 /// Render the stale-feed banner line (D3/AC6): "the published feed is stale; using
@@ -684,7 +685,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
         args.command.as_ref().map(std::mem::discriminant)
     );
 
-    let today = Local::now().date_naive();
+    let today = ZonedDateTime::now().date();
 
     match &args.command {
         None | Some(Command::Today { .. }) => {
@@ -719,7 +720,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
             }
         }
         Some(Command::Yesterday { json, total, verbose }) => {
-            let yesterday = today - chrono::Duration::days(1);
+            let yesterday = today - day_span(1);
             let Summaries {
                 days,
                 sessions,
@@ -753,7 +754,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
             average: show_avg,
             graph: show_graph,
         }) => {
-            let start = today - chrono::Duration::days(i64::from(*num_days) - 1);
+            let start = today - day_span(i64::from(*num_days) - 1);
             let Summaries {
                 days, unknown_models, ..
             } = compute_summaries(args, config, pricing, start, today, false, None)?;
@@ -801,12 +802,12 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
         }) => {
             let start = if *rolling {
                 // Rolling: last N*7 days from today
-                today - chrono::Duration::days(i64::from(*num_weeks) * 7 - 1)
+                today - day_span(i64::from(*num_weeks) * 7 - 1)
             } else {
                 // Clipped: Sunday of current week, go back N-1 more weeks
-                let days_since_sunday = today.weekday().num_days_from_sunday() as i64;
-                let current_sunday = today - chrono::Duration::days(days_since_sunday);
-                current_sunday - chrono::Duration::weeks(i64::from(*num_weeks) - 1)
+                let days_since_sunday = today.weekday().to_sunday_zero_offset() as i64;
+                let current_sunday = today - day_span(days_since_sunday);
+                current_sunday - day_span(7 * (i64::from(*num_weeks) - 1))
             };
             let Summaries {
                 days, unknown_models, ..
@@ -816,8 +817,8 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
             // Group by Sunday-based week (Sun-Sat)
             let mut weeks: BTreeMap<String, (f64, HashSet<String>)> = BTreeMap::new();
             for day in &days {
-                let days_since_sunday = day.date.weekday().num_days_from_sunday() as i64;
-                let week_sunday = day.date - chrono::Duration::days(days_since_sunday);
+                let days_since_sunday = day.date.weekday().to_sunday_zero_offset() as i64;
+                let week_sunday = day.date - day_span(days_since_sunday);
                 let week_key = format!("{}", week_sunday);
                 let entry = weeks.entry(week_key).or_insert_with(|| (0.0, HashSet::new()));
                 entry.0 += day.cost;
@@ -874,12 +875,10 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
         }) => {
             let start = if *rolling {
                 // Rolling: N calendar months back from today
-                today
-                    .checked_sub_months(chrono::Months::new(*num_months))
-                    .expect("valid date")
+                today.checked_sub(i64::from(*num_months).months()).expect("valid date")
             } else {
                 // Clipped: 1st of current month, go back N-1 more months
-                let current_month_start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).expect("valid date");
+                let current_month_start = today.first_of_month();
                 subtract_months(current_month_start, *num_months - 1)
             };
             let Summaries {
@@ -942,7 +941,7 @@ fn dispatch(args: &CostArgs, config: &Config, pricing: &Pricing) -> Result<()> {
         }
         Some(Command::Session { id }) => {
             // For session command, scan all recent files (last 30 days)
-            let start = today - chrono::Duration::days(30);
+            let start = today - day_span(30);
             // Scope the per-entry fate trace to the one session being reported. `current` resolves
             // to the live-session id Claude Code exports (when set); a literal id/prefix is passed
             // through and matched as a prefix in `should_trace`. `None` here would trace every

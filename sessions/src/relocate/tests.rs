@@ -3,8 +3,9 @@
 use super::*;
 use crate::db::RelocateRow;
 use crate::index::{destination_facts, reindex};
-use chrono::{DateTime, Utc};
 use common::repo::ptn::ReposlugPtn;
+use common::time::parse_rfc3339;
+use jiff::Timestamp;
 use session::{Basis, Scope};
 use std::fs;
 use std::path::PathBuf;
@@ -28,10 +29,8 @@ fn hosts() -> HostPolicy<NullResolver> {
     HostPolicy::with_resolver(&["github.com".to_string()], NullResolver)
 }
 
-fn now() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-12-02T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
+fn now() -> Timestamp {
+    parse_rfc3339("2026-12-02T00:00:00Z").unwrap()
 }
 
 /// A temp tree: `<base>/repos` is the ONE configured root, with `tatari-tv/*` as the work pattern.

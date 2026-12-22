@@ -48,9 +48,10 @@ pub mod score;
 
 use std::path::Path;
 
-use chrono::Local;
 use common::EfficiencyConfig;
+use common::time::day_span;
 use eyre::{Context, Result};
+use jiff::ZonedDateTime;
 use log::debug;
 
 pub use cli::EfficiencyArgs;
@@ -156,8 +157,8 @@ fn run_session(
 
 fn run_daily(projects_dir: &Path, staged_root: &Path, config: &EfficiencyConfig, days: u32, json: bool) -> Result<i32> {
     debug!("run_daily: days={days} json={json}");
-    let today = Local::now().date_naive();
-    let start = today - chrono::Duration::days(i64::from(days) - 1);
+    let today = ZonedDateTime::now().date();
+    let start = today - day_span(i64::from(days) - 1);
     let sessions = collect_all(projects_dir, staged_root, config)?;
     let periods = rollup::daily(&sessions, start, today);
     println!("{}", output::render(json, &output::periods_json(&periods))?);
@@ -172,8 +173,8 @@ fn run_weekly(
     json: bool,
 ) -> Result<i32> {
     debug!("run_weekly: weeks={weeks} json={json}");
-    let today = Local::now().date_naive();
-    let start = today - chrono::Duration::days(i64::from(weeks) * 7 - 1);
+    let today = ZonedDateTime::now().date();
+    let start = today - day_span(i64::from(weeks) * 7 - 1);
     let sessions = collect_all(projects_dir, staged_root, config)?;
     let periods = rollup::weekly(&sessions, start, today);
     println!("{}", output::render(json, &output::periods_json(&periods))?);

@@ -347,7 +347,7 @@ fn the_committed_fixtures_match_the_generator() {
 #[test]
 fn the_scored_report_serializes() {
     let report = EvalReport {
-        generated: Utc::now(),
+        generated: Timestamp::now(),
         judge_model: "test-model".into(),
         pricing_basis: "embedded pricing feed, data-version test".into(),
         fixtures: vec![FixtureOutcome {

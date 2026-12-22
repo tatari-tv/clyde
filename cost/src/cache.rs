@@ -1,5 +1,7 @@
-use chrono::NaiveDate;
+use common::time::day_span;
 use eyre::{Context, Result};
+use jiff::ZonedDateTime;
+use jiff::civil::Date;
 use log::{info, trace, warn};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -94,7 +96,7 @@ pub fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Try to load a cached day summary
-pub fn load_cached_day(date: NaiveDate, mtime_hash: u64) -> Option<CachedDay> {
+pub fn load_cached_day(date: Date, mtime_hash: u64) -> Option<CachedDay> {
     let dir = cache_dir()?;
     let path = dir.join(format!("{}.json", date));
 
@@ -117,7 +119,7 @@ pub fn load_cached_day(date: NaiveDate, mtime_hash: u64) -> Option<CachedDay> {
 }
 
 /// Save a day summary to the cache
-pub fn save_cached_day(date: NaiveDate, cost: f64, sessions: usize, mtime_hash: u64) -> Result<()> {
+pub fn save_cached_day(date: Date, cost: f64, sessions: usize, mtime_hash: u64) -> Result<()> {
     let dir = match cache_dir() {
         Some(d) => d,
         None => return Ok(()),
@@ -153,7 +155,7 @@ pub fn prune_cache(keep_days: u32) -> Result<()> {
         return Ok(());
     }
 
-    let cutoff = chrono::Local::now().date_naive() - chrono::Duration::days(i64::from(keep_days));
+    let cutoff = ZonedDateTime::now().date() - day_span(i64::from(keep_days));
 
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
@@ -162,7 +164,7 @@ pub fn prune_cache(keep_days: u32) -> Result<()> {
             continue;
         }
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-            && let Ok(date) = stem.parse::<NaiveDate>()
+            && let Ok(date) = stem.parse::<Date>()
             && date < cutoff
             && let Err(e) = fs::remove_file(&path)
         {
@@ -262,7 +264,7 @@ mod tests {
     #[test]
     fn test_load_cached_day_miss() {
         let (guard, cache_home, prior) = isolated_cache();
-        let result = load_cached_day(NaiveDate::from_ymd_opt(1900, 1, 1).expect("valid date"), 0);
+        let result = load_cached_day(Date::constant(1900, 1, 1), 0);
         assert!(result.is_none());
         drop(cache_home);
         restore_cache_home(prior);
@@ -310,7 +312,7 @@ mod tests {
     #[test]
     fn test_save_and_load_cached_day() {
         let (guard, cache_home, prior) = isolated_cache();
-        let date = NaiveDate::from_ymd_opt(2099, 12, 31).expect("valid date");
+        let date = Date::constant(2099, 12, 31);
         let hash = 42;
 
         save_cached_day(date, 14.23, 3, hash).expect("save");
@@ -369,7 +371,7 @@ mod tests {
         let dir = cache_dir().expect("cache dir");
         fs::create_dir_all(&dir).expect("create cache dir");
 
-        let date = NaiveDate::from_ymd_opt(2098, 1, 1).expect("valid date");
+        let date = Date::constant(2098, 1, 1);
         let path = dir.join(format!("{}.json", date));
         fs::write(&path, "not valid json {{{").expect("write corrupt file");
 
@@ -389,7 +391,7 @@ mod tests {
         fs::create_dir_all(&dir).expect("create cache dir");
 
         // Create a cache file for a date well in the past (200 days ago)
-        let old_date = chrono::Local::now().date_naive() - chrono::Duration::days(200);
+        let old_date = ZonedDateTime::now().date() - day_span(200);
         let old_path = dir.join(format!("{}.json", old_date));
         let cached = CachedDay {
             cost: 1.0,
@@ -401,7 +403,7 @@ mod tests {
         assert!(old_path.exists());
 
         // Create a cache file for today (should be kept)
-        let today = chrono::Local::now().date_naive();
+        let today = ZonedDateTime::now().date();
         let today_path = dir.join(format!("{}.json", today));
         fs::write(&today_path, serde_json::to_string(&cached).expect("serialize")).expect("write");
 

@@ -14,8 +14,9 @@
 //! Both `mtime` and `size` are read from the SAME `fs::metadata` call the empty-file check already
 //! makes, so there is no extra stat per file.
 
-use chrono::NaiveDate;
 use eyre::{Result, bail};
+use jiff::ZonedDateTime;
+use jiff::civil::Date;
 use log::{debug, info, warn};
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -489,7 +490,7 @@ pub fn find_session_files_with_staged(projects_dir: &Path, staged_root: &Path) -
 /// There is deliberately NO upper bound (`mtime_date <= end`). A file touched after `end` (e.g. a
 /// still-growing session queried for an earlier day) can still hold entries dated within the
 /// window; a `<= end` exclusion would silently drop those in-window dollars.
-pub fn filter_by_date_range(files: &[SessionFile], start: NaiveDate, end: NaiveDate) -> Vec<&SessionFile> {
+pub fn filter_by_date_range(files: &[SessionFile], start: Date, end: Date) -> Vec<&SessionFile> {
     debug!(
         "scan::filter_by_date_range: start={}, end={}, input_count={}",
         start,
@@ -500,11 +501,9 @@ pub fn filter_by_date_range(files: &[SessionFile], start: NaiveDate, end: NaiveD
     files
         .iter()
         .filter(|f| {
-            let mtime: chrono::DateTime<chrono::Local> = f.mtime.into();
-            let file_date = mtime.date_naive();
             // Lower bound only. Never exclude a file whose mtime is at/after `start`; the actual
             // window enforcement is the per-entry timestamp check in the consumer.
-            file_date >= start
+            ZonedDateTime::try_from(f.mtime).map_or(true, |mtime| mtime.date() >= start)
         })
         .collect()
 }

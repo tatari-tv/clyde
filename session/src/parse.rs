@@ -9,7 +9,8 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use common::time::parse_rfc3339;
+use jiff::Timestamp;
 use log::{debug, trace, warn};
 use rayon::prelude::*;
 use serde_json::Value;
@@ -95,7 +96,7 @@ pub fn group_files(files: &[SessionFile]) -> SessionGroups<'_> {
 /// A group's skip-key mtime from a stat of its files, without reading them: the MAX mtime across
 /// the group, the same value parsing records as [`ParsedSession::modified`]. `None` when no file
 /// stats, which parsing also drops.
-pub fn group_modified(files: &[&SessionFile]) -> Option<DateTime<Utc>> {
+pub fn group_modified(files: &[&SessionFile]) -> Option<Timestamp> {
     files.iter().filter_map(|f| file_mtime(&f.path)).max()
 }
 
@@ -373,12 +374,12 @@ struct Acc {
     command_name: Option<String>,
     model: Option<String>,
     n_msgs: usize,
-    created: Option<DateTime<Utc>>,
+    created: Option<Timestamp>,
     /// MAX message `timestamp`, the mirror of [`Self::created`]'s MIN over the same parsed value.
     /// This is REAL activity time, unlike `modified`, which is filesystem mtime and resets on a
     /// Syncthing sync, a restore, or a `cp -r`.
-    activity: Option<DateTime<Utc>>,
-    modified: Option<DateTime<Utc>>,
+    activity: Option<Timestamp>,
+    modified: Option<Timestamp>,
     body: String,
     body_chars: usize,
     paths: Vec<PathBuf>,
@@ -549,15 +550,15 @@ fn project_dir_from_subagent(path: &Path) -> Option<PathBuf> {
     path.ancestors().nth(3).map(Path::to_path_buf)
 }
 
-fn file_mtime(path: &Path) -> Option<DateTime<Utc>> {
+fn file_mtime(path: &Path) -> Option<Timestamp> {
     fs::metadata(path)
         .and_then(|m| m.modified())
-        .map(DateTime::<Utc>::from)
         .ok()
+        .and_then(|t| Timestamp::try_from(t).ok())
 }
 
-fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
+fn parse_ts(s: &str) -> Option<Timestamp> {
+    parse_rfc3339(s).ok()
 }
 
 /// The text of one `type:"user"` record, plus whether it came from a peer (agent-to-agent) record.

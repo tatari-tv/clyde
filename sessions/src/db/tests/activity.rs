@@ -8,7 +8,8 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
+use common::time::day_span;
+use jiff::{SignedDuration, Timestamp};
 use session::ParsedSession;
 
 use crate::db::{Db, no_policy};
@@ -18,14 +19,14 @@ const UUID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 const UUID_B: &str = "8b21c34d-1e22-4f5a-b91c-1234567890ab";
 
 /// The dormancy cutoff every test here uses: 7 days ago, the configured default.
-fn cutoff() -> DateTime<Utc> {
-    Utc::now() - Duration::days(7)
+fn cutoff() -> Timestamp {
+    Timestamp::now() - day_span(7)
 }
 
 /// A catalog row with an explicit `(activity_at, modified)` pair. `modified` is the filesystem mtime
 /// and `activity_at` the MAX message timestamp, and separating them is the whole point: the defect
 /// this schema version fixes is a host where the two disagree.
-fn parsed(session_id: &str, activity_at: Option<DateTime<Utc>>, modified: DateTime<Utc>) -> ParsedSession {
+fn parsed(session_id: &str, activity_at: Option<Timestamp>, modified: Timestamp) -> ParsedSession {
     ParsedSession {
         session_id: session_id.to_string(),
         cwd: Some(PathBuf::from("/home/saidler/repos/tatari-tv/clyde")),
@@ -36,7 +37,7 @@ fn parsed(session_id: &str, activity_at: Option<DateTime<Utc>>, modified: DateTi
         git_branch: Some("main".to_string()),
         model: Some("claude-opus-4-8".to_string()),
         n_msgs: 5,
-        created: Some(Utc::now() - Duration::days(31)),
+        created: Some(Timestamp::now() - day_span(31)),
         activity_at,
         modified,
         body: "some body text".to_string(),
@@ -58,8 +59,8 @@ fn parsed(session_id: &str, activity_at: Option<DateTime<Utc>>, modified: DateTi
 #[test]
 fn a_wholesale_mtime_reset_does_not_hide_a_dormant_session() {
     let db = Db::open_memory().unwrap();
-    let thirty_days_ago = Utc::now() - Duration::days(30);
-    db.upsert_session(&parsed(UUID_A, Some(thirty_days_ago), Utc::now()), "host-01")
+    let thirty_days_ago = Timestamp::now() - day_span(30);
+    db.upsert_session(&parsed(UUID_A, Some(thirty_days_ago), Timestamp::now()), "host-01")
         .unwrap();
 
     let staging: Vec<String> = db
@@ -102,9 +103,10 @@ fn a_wholesale_mtime_reset_does_not_hide_a_dormant_session() {
 fn a_null_activity_at_falls_back_to_mtime_exactly_as_today() {
     let db = Db::open_memory().unwrap();
     // Fresh mtime, no activity time: must NOT be dormant.
-    db.upsert_session(&parsed(UUID_A, None, Utc::now()), "host-01").unwrap();
+    db.upsert_session(&parsed(UUID_A, None, Timestamp::now()), "host-01")
+        .unwrap();
     // Old mtime, no activity time: must BE dormant.
-    db.upsert_session(&parsed(UUID_B, None, Utc::now() - Duration::days(30)), "host-01")
+    db.upsert_session(&parsed(UUID_B, None, Timestamp::now() - day_span(30)), "host-01")
         .unwrap();
 
     let staging: Vec<String> = db
@@ -133,8 +135,8 @@ fn a_recently_active_session_is_fresh_even_with_an_ancient_mtime() {
     db.upsert_session(
         &parsed(
             UUID_A,
-            Some(Utc::now() - Duration::hours(1)),
-            Utc::now() - Duration::days(30),
+            Some(Timestamp::now() - SignedDuration::from_hours(1)),
+            Timestamp::now() - day_span(30),
         ),
         "host-01",
     )
@@ -158,7 +160,7 @@ fn a_stale_parse_version_reports_backfilled_not_skipped() {
     use crate::db::Upsert;
 
     let db = Db::open_memory().unwrap();
-    let row = parsed(UUID_A, Some(Utc::now() - Duration::days(30)), Utc::now());
+    let row = parsed(UUID_A, Some(Timestamp::now() - day_span(30)), Timestamp::now());
     assert_eq!(db.upsert_session(&row, "host-01").unwrap(), Upsert::Inserted);
     // A fresh INSERT writes `parse_version`, so the very next pass skips it. If the INSERT arm left
     // the column NULL, this row would be re-backfilled on every reindex, forever.
@@ -195,7 +197,7 @@ fn the_backfill_leaves_efficiency_and_the_export_cursor_untouched() {
     use crate::db::EfficiencyWrite;
 
     let db = Db::open_memory().unwrap();
-    let row = parsed(UUID_A, Some(Utc::now() - Duration::days(30)), Utc::now());
+    let row = parsed(UUID_A, Some(Timestamp::now() - day_span(30)), Timestamp::now());
     db.upsert_session(&row, "host-01").unwrap();
     db.set_efficiency_many(&[EfficiencyWrite {
         session_id: UUID_A,
@@ -225,7 +227,7 @@ fn the_backfill_leaves_efficiency_and_the_export_cursor_untouched() {
             r.get(0)
         })
         .unwrap();
-    let activity = Utc::now() - Duration::days(30);
+    let activity = Timestamp::now() - day_span(30);
     assert_eq!(
         db.set_parse_derived_many(&[crate::db::ParseDerivedWrite {
             session_id: UUID_A.to_string(),
@@ -276,7 +278,7 @@ fn a_transcript_with_no_timestamps_is_backfilled_once_then_skipped() {
 
     let db = Db::open_memory().unwrap();
     // `activity_at: None` with a fixed mtime: the parser found no timestamp anywhere.
-    let row = parsed(UUID_A, None, Utc::now() - Duration::days(30));
+    let row = parsed(UUID_A, None, Timestamp::now() - day_span(30));
     db.upsert_session(&row, "host-01").unwrap();
     db.conn.execute("UPDATE sessions SET parse_version = NULL", []).unwrap();
 
@@ -321,8 +323,8 @@ fn the_catalog_round_trips_both_blobs_after_cols_grew() {
     use crate::db::EfficiencyWrite;
 
     let db = Db::open_memory().unwrap();
-    let activity = Utc::now() - Duration::days(30);
-    db.upsert_session(&parsed(UUID_A, Some(activity), Utc::now()), "host-01")
+    let activity = Timestamp::now() - day_span(30);
+    db.upsert_session(&parsed(UUID_A, Some(activity), Timestamp::now()), "host-01")
         .unwrap();
     let eff = r#"{"session-id":"a","aggregate":{"raw":{"cost-usd":1.25}}}"#;
     let outcome = r#"{"commits":["abc123"],"files-edited":3}"#;
@@ -367,7 +369,8 @@ fn opening_an_on_disk_db_migrates_to_v11_and_snapshots_once() {
     // First open creates the schema at `user_version = 0` -> current; nothing pre-existing to protect.
     {
         let db = Db::open_at(&path).unwrap();
-        db.upsert_session(&parsed(UUID_A, None, Utc::now()), "host-01").unwrap();
+        db.upsert_session(&parsed(UUID_A, None, Timestamp::now()), "host-01")
+            .unwrap();
     }
     let snapshot = PathBuf::from(format!("{}.pre-v11.bak", path.display()));
     assert!(
@@ -423,7 +426,7 @@ fn opening_an_on_disk_db_migrates_to_v11_and_snapshots_once() {
 #[test]
 fn the_backfill_re_derives_the_title_and_keeps_fts_in_step() {
     let db = Db::open_memory().unwrap();
-    let mut row = parsed(UUID_A, Some(Utc::now() - Duration::days(30)), Utc::now());
+    let mut row = parsed(UUID_A, Some(Timestamp::now() - day_span(30)), Timestamp::now());
     // A session Claude never titled, whose first prompt is a multi-line agent launch: the reported shape.
     row.ai_title = None;
     row.first_prompt = Some(format!(
@@ -676,7 +679,7 @@ fn parse_derived_second_reindex_writes_nothing() {
 #[test]
 fn parse_derived_write_with_a_moved_modified_updates_nothing() {
     let db = Db::open_memory().unwrap();
-    let row = parsed(UUID_A, Some(Utc::now() - Duration::days(30)), Utc::now());
+    let row = parsed(UUID_A, Some(Timestamp::now() - day_span(30)), Timestamp::now());
     db.upsert_session(&row, "host-01").unwrap();
     db.conn.execute("UPDATE sessions SET parse_version = 2", []).unwrap();
     let rev = super::revision_counter(&db);
@@ -688,7 +691,7 @@ fn parse_derived_write_with_a_moved_modified_updates_nothing() {
             activity_at: row.activity_at,
             title: Some("stale title".to_string()),
             first_prompt: Some("stale prompt".to_string()),
-            modified: row.modified - Duration::seconds(60),
+            modified: row.modified - SignedDuration::from_secs(60),
         }])
         .unwrap();
 
@@ -729,8 +732,8 @@ fn parse_derived_write_with_a_moved_modified_updates_nothing() {
 #[test]
 fn parse_derived_mid_write_failure_rolls_back_and_keeps_the_revision_trigger() {
     let db = Db::open_memory().unwrap();
-    let a = parsed(UUID_A, Some(Utc::now() - Duration::days(30)), Utc::now());
-    let b = parsed(UUID_B, Some(Utc::now() - Duration::days(30)), Utc::now());
+    let a = parsed(UUID_A, Some(Timestamp::now() - day_span(30)), Timestamp::now());
+    let b = parsed(UUID_B, Some(Timestamp::now() - day_span(30)), Timestamp::now());
     db.upsert_session(&a, "host-01").unwrap();
     db.upsert_session(&b, "host-01").unwrap();
     db.conn

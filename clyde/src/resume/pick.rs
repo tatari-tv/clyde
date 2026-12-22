@@ -4,6 +4,7 @@
 //! reads keys there; only its stdout (the chosen line) is captured. The stdin TTY gate lives in
 //! `cmd_resume`, which owns the no-TTY branch; this module assumes a human is at the terminal.
 
+use jiff::Timestamp;
 use std::io::{Seek, Write};
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
@@ -51,7 +52,7 @@ fn fzf_line(item: &PickItem) -> String {
     let display = format!(
         "{}  {}  {}  {}  {}{}",
         short_id(&rec.session_id),
-        rec.modified.format("%Y-%m-%d"),
+        rec.modified.strftime("%Y-%m-%d"),
         record_location(rec),
         rec.n_msgs,
         display_title(rec),
@@ -68,7 +69,7 @@ fn single_line(s: &str) -> String {
 /// then the search snippet when the hit has one.
 fn preview_text(item: &PickItem) -> String {
     let rec = item.record;
-    let stamp = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%d %H:%M UTC").to_string();
+    let stamp = |t: Timestamp| t.strftime("%Y-%m-%d %H:%M UTC").to_string();
     let tags = if rec.tags.is_empty() { "-".to_string() } else { rec.tags.join(" ") };
     let body = rec
         .summary

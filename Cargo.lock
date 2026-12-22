@@ -226,8 +226,8 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 name = "claude-pricing"
 version = "2.0.0"
 dependencies = [
- "chrono",
  "dirs",
+ "jiff 1.1.1",
  "log",
  "mockito",
  "serde",
@@ -242,7 +242,6 @@ name = "clyde"
 version = "0.29.1"
 dependencies = [
  "build-version",
- "chrono",
  "clap",
  "colored",
  "common",
@@ -252,6 +251,7 @@ dependencies = [
  "env_logger",
  "eyre",
  "gethostname",
+ "jiff 1.1.1",
  "libc",
  "log",
  "mcp-io",
@@ -299,11 +299,11 @@ dependencies = [
 name = "common"
 version = "0.29.1"
 dependencies = [
- "chrono",
  "claude-pricing",
  "dirs",
  "env_logger",
  "eyre",
+ "jiff 1.1.1",
  "log",
  "rayon",
  "regex",
@@ -349,7 +349,6 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 name = "cost"
 version = "0.29.1"
 dependencies = [
- "chrono",
  "clap",
  "claude-pricing",
  "comfy-table",
@@ -359,6 +358,7 @@ dependencies = [
  "eyre",
  "filetime",
  "include_dir",
+ "jiff 1.1.1",
  "log",
  "rasciichart",
  "rayon",
@@ -529,11 +529,11 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 name = "efficiency"
 version = "0.29.1"
 dependencies = [
- "chrono",
  "clap",
  "claude-pricing",
  "common",
  "eyre",
+ "jiff 1.1.1",
  "log",
  "rayon",
  "regex",
@@ -577,7 +577,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "env_filter",
- "jiff",
+ "jiff 0.2.46",
  "log",
 ]
 
@@ -1046,12 +1046,28 @@ version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
- "jiff-core",
- "jiff-static",
+ "jiff-core 0.1.8",
+ "jiff-static 0.2.46",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+]
+
+[[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core 1.1.1",
+ "jiff-static 1.1.1",
+ "jiff-tzdb-platform",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link",
 ]
 
 [[package]]
@@ -1064,15 +1080,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "jiff-static"
 version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
 dependencies = [
- "jiff-core",
+ "jiff-core 0.1.8",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core 1.1.1",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -1303,13 +1355,13 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "permit"
 version = "0.29.1"
 dependencies = [
- "chrono",
  "clap",
  "colored",
  "common",
  "dirs",
  "env_logger",
  "eyre",
+ "jiff 1.1.1",
  "log",
  "rusqlite",
  "serde",
@@ -1580,7 +1632,6 @@ dependencies = [
 name = "report"
 version = "0.29.1"
 dependencies = [
- "chrono",
  "clap",
  "claude-pricing",
  "colored",
@@ -1591,6 +1642,7 @@ dependencies = [
  "env_logger",
  "eyre",
  "gethostname",
+ "jiff 1.1.1",
  "log",
  "rayon",
  "regex",
@@ -1893,10 +1945,10 @@ dependencies = [
 name = "session"
 version = "0.29.1"
 dependencies = [
- "chrono",
  "common",
  "dirs",
  "eyre",
+ "jiff 1.1.1",
  "log",
  "rayon",
  "regex",
@@ -1910,10 +1962,10 @@ dependencies = [
 name = "sessions"
 version = "0.29.1"
 dependencies = [
- "chrono",
  "common",
  "eyre",
  "gethostname",
+ "jiff 1.1.1",
  "log",
  "rmcp",
  "rusqlite",

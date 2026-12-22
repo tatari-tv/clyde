@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use common::time::parse_rfc3339;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -8,37 +9,37 @@ use tempfile::TempDir;
 
 #[test]
 fn test_subtract_months_same_year() {
-    let date = NaiveDate::from_ymd_opt(2026, 6, 1).expect("valid date");
+    let date = Date::constant(2026, 6, 1);
     let result = subtract_months(date, 3);
-    assert_eq!(result, NaiveDate::from_ymd_opt(2026, 3, 1).expect("valid date"));
+    assert_eq!(result, Date::constant(2026, 3, 1));
 }
 
 #[test]
 fn test_subtract_months_cross_year() {
-    let date = NaiveDate::from_ymd_opt(2026, 3, 1).expect("valid date");
+    let date = Date::constant(2026, 3, 1);
     let result = subtract_months(date, 5);
-    assert_eq!(result, NaiveDate::from_ymd_opt(2025, 10, 1).expect("valid date"));
+    assert_eq!(result, Date::constant(2025, 10, 1));
 }
 
 #[test]
 fn test_subtract_months_january_edge() {
-    let date = NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date");
+    let date = Date::constant(2026, 1, 1);
     let result = subtract_months(date, 1);
-    assert_eq!(result, NaiveDate::from_ymd_opt(2025, 12, 1).expect("valid date"));
+    assert_eq!(result, Date::constant(2025, 12, 1));
 }
 
 #[test]
 fn test_subtract_months_zero() {
-    let date = NaiveDate::from_ymd_opt(2026, 3, 1).expect("valid date");
+    let date = Date::constant(2026, 3, 1);
     let result = subtract_months(date, 0);
     assert_eq!(result, date);
 }
 
 #[test]
 fn test_subtract_months_twelve() {
-    let date = NaiveDate::from_ymd_opt(2026, 3, 1).expect("valid date");
+    let date = Date::constant(2026, 3, 1);
     let result = subtract_months(date, 12);
-    assert_eq!(result, NaiveDate::from_ymd_opt(2025, 3, 1).expect("valid date"));
+    assert_eq!(result, Date::constant(2025, 3, 1));
 }
 
 #[test]
@@ -87,8 +88,8 @@ fn test_wants_json_autodetects_pipe() {
 
 // --- Phase 1 (cost-accuracy): deterministic dedup tie-break (`candidate_wins`) ---
 
-fn ts(rfc3339: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(rfc3339).unwrap().with_timezone(&Utc)
+fn ts(rfc3339: &str) -> Timestamp {
+    parse_rfc3339(rfc3339).unwrap()
 }
 
 #[test]
@@ -156,7 +157,7 @@ fn summary(session_id: &str, last_active: &str) -> SessionSummary {
         session_id: session_id.to_string(),
         cost: 1.0,
         entries: 1,
-        last_active: DateTime::parse_from_rfc3339(last_active).unwrap().with_timezone(&Utc),
+        last_active: parse_rfc3339(last_active).unwrap(),
     }
 }
 
@@ -447,8 +448,8 @@ fn fixture_args(projects_dir: &Path) -> CostArgs {
     }
 }
 
-fn parse_ts(s: &str) -> DateTime<Utc> {
-    s.parse::<DateTime<Utc>>().unwrap()
+fn parse_ts(s: &str) -> Timestamp {
+    s.parse::<Timestamp>().unwrap()
 }
 
 #[test]
@@ -477,8 +478,8 @@ fn dedup_keeps_max_cost_copy_of_streaming_partial() {
     let args = fixture_args(&projects);
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let sessions = compute_summaries(&args, &config, &pricing, start, end, false, None)
         .unwrap()
@@ -524,8 +525,8 @@ fn dedup_equal_cost_cross_session_attributes_to_lower_session_id() {
     let args = fixture_args(&projects);
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let sessions = compute_summaries(&args, &config, &pricing, start, end, false, None)
         .unwrap()
@@ -566,8 +567,8 @@ fn synthetic_model_entry_is_skipped() {
     let args = fixture_args(&projects);
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let sessions = compute_summaries(&args, &config, &pricing, start, end, false, None)
         .unwrap()
@@ -610,8 +611,8 @@ fn subagent_file_folds_into_parent_session_total() {
     let args = fixture_args(&projects);
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let sessions = compute_summaries(&args, &config, &pricing, start, end, false, None)
         .unwrap()
@@ -668,8 +669,8 @@ fn multi_day_entries_roll_into_correct_day_buckets() {
     let config = Config::default();
     let pricing = Pricing::embedded();
     // Wide window so both entries land inside regardless of the host's local timezone.
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let Summaries { days, sessions, .. } =
         compute_summaries(&args, &config, &pricing, start, end, false, None).unwrap();
@@ -729,8 +730,8 @@ fn unknown_model_entry_is_skipped_without_crashing() {
     let args = fixture_args(&projects);
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let result = compute_summaries(&args, &config, &pricing, start, end, false, None);
     let Summaries {
@@ -777,8 +778,8 @@ fn missing_message_id_bypasses_dedup_and_counts_as_is() {
     let args = fixture_args(&projects);
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let sessions = compute_summaries(&args, &config, &pricing, start, end, false, None)
         .unwrap()
@@ -817,14 +818,14 @@ fn in_window_entry_in_a_stale_mtime_file_is_counted_not_dropped() {
     // Set the file's mtime to 10 days AFTER the query window's end -- "stale" relative to the
     // window even though it holds an in-window entry.
     let stale_mtime = std::time::SystemTime::UNIX_EPOCH
-        + std::time::Duration::from_secs(parse_ts("2026-06-20T12:00:00Z").timestamp() as u64);
+        + std::time::Duration::from_secs(parse_ts("2026-06-20T12:00:00Z").as_second() as u64);
     filetime::set_file_mtime(&file, filetime::FileTime::from_system_time(stale_mtime)).unwrap();
 
     let args = fixture_args(&projects);
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 10).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 10);
 
     let sessions = compute_summaries(&args, &config, &pricing, start, end, false, None)
         .unwrap()
@@ -871,8 +872,8 @@ fn compute_summaries_is_deterministic_across_repeated_runs() {
     let args = fixture_args(&projects);
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let sessions1 = compute_summaries(&args, &config, &pricing, start, end, false, None)
         .unwrap()
@@ -964,8 +965,8 @@ fn trace_writes_per_entry_fate_lines_for_the_target_session() {
     let args = fixture_args(&projects);
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     // Scope the trace to exactly this session (the `cost session <id>` path passes the resolved id).
     let _ = compute_summaries(&args, &config, &pricing, start, end, false, Some(sid)).unwrap();
@@ -1076,8 +1077,8 @@ fn staged_only_session_is_priced_and_a_both_roots_session_is_counted_once() {
     };
     let config = fixture_config_with_staged(&staged);
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let sessions = compute_summaries(&args, &config, &pricing, start, end, false, None)
         .unwrap()
@@ -1126,8 +1127,8 @@ fn an_explicit_path_does_not_union_the_default_staged_root() {
     // staged_dir unset AND --path given -> no staged pass at all.
     let config = Config::default();
     let pricing = Pricing::embedded();
-    let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-    let end = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+    let start = Date::constant(2026, 6, 1);
+    let end = Date::constant(2026, 6, 30);
 
     let sessions = compute_summaries(&args, &config, &pricing, start, end, false, None)
         .unwrap()

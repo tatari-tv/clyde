@@ -10,9 +10,10 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
 use common::repo::host::{HostPolicy, HostResolver};
+use common::time::TimestampExt;
 use eyre::{Context, Result, ensure};
+use jiff::{SignedDuration, Timestamp};
 use log::{debug, trace, warn};
 use rusqlite::{OptionalExtension, params};
 use session::ScopePolicy;
@@ -317,8 +318,8 @@ fn map_export_raw(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExportRaw> {
 /// maps to `None` (never-attempted); a known value to `Some(variant)`.
 fn build_export_record<R: HostResolver>(
     mut raw: ExportRaw,
-    now: DateTime<Utc>,
-    dormant_after: chrono::Duration,
+    now: Timestamp,
+    dormant_after: SignedDuration,
     scope_policy: &ScopePolicy,
     hosts: &mut HostPolicy<R>,
 ) -> Result<ExportRecord> {
@@ -430,7 +431,7 @@ fn build_export_record<R: HostResolver>(
     let created_dt = raw.created.as_deref().and_then(parse_dt);
     let modified_dt = parse_dt(&raw.modified);
     let duration_secs = match (created_dt, modified_dt) {
-        (Some(created), Some(modified)) => (modified - created).num_seconds().max(0),
+        (Some(created), Some(modified)) => (modified - created).as_secs().max(0),
         _ => 0,
     };
     // Fail-safe: an unparseable `modified` (never expected -- it is NOT NULL, canonical rfc3339) is

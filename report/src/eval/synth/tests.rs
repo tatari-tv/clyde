@@ -14,7 +14,7 @@ fn pricing() -> Pricing {
 }
 
 /// A fixture is diffable only if it is reproducible: same kind, same bytes, every time. The frozen
-/// `generated` stamp is the whole point -- without it `build_report`'s `Utc::now()` makes every
+/// `generated` stamp is the whole point -- without it `build_report`'s `Timestamp::now()` makes every
 /// regeneration differ in exactly one field.
 ///
 /// BITES: drop the `report.generated = ts(GENERATED)` line and this fails on the timestamp.
@@ -135,7 +135,7 @@ fn medium_spans_orgs_sources_and_the_full_outcome_mix() {
 fn the_medium_prior_window_is_the_same_length() {
     let medium = build(Kind::Medium, &pricing()).unwrap();
     let prior = build(Kind::MediumPrior, &pricing()).unwrap();
-    let days = |r: &Report| (r.until.date_naive() - r.since.date_naive()).num_days() + 1;
+    let days = |r: &Report| (r.until.utc_date() - r.since.utc_date()).get_days() + 1;
     assert_eq!(days(&medium), days(&prior));
     assert!(prior.until < medium.since, "the prior window must precede the period");
 }

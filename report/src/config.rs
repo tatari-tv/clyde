@@ -1,7 +1,8 @@
 use crate::cli::CollectArgs;
-use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use common::DateTz;
 use eyre::{Result, bail};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -30,8 +31,8 @@ pub enum Output {
 
 #[derive(Debug, Clone)]
 pub struct CollectConfig {
-    pub since: DateTime<Utc>,
-    pub until: DateTime<Utc>,
+    pub since: Timestamp,
+    pub until: Timestamp,
     pub output: Output,
     /// The session catalog collect reads (`sessions.db`). Defaults to the canonical
     /// `session::paths::sessions_db_path()`; overridable via `--db` (and injected directly by tests).
@@ -251,7 +252,7 @@ fn collect_config_from_args(args: CollectArgs, tz: DateTz, config_min_enrichment
     };
     let until = match args.until {
         Some(s) => common::parse_since(&s, tz)?,
-        None => Utc::now(),
+        None => Timestamp::now(),
     };
     if since > until {
         bail!("--since ({}) is after --until ({})", since, until);
@@ -295,16 +296,13 @@ pub fn xdg_data_dir() -> Option<PathBuf> {
     common::paths::xdg_data_dir()
 }
 
-fn first_of_month_local_midnight() -> DateTime<Utc> {
-    let now = Local::now();
-    let date = NaiveDate::from_ymd_opt(now.year(), now.month(), 1).expect("first of current month is always valid");
-    let dt = NaiveDateTime::new(date, NaiveTime::MIN);
-    let local = Local
-        .from_local_datetime(&dt)
-        .single()
-        .or_else(|| Local.from_local_datetime(&dt).earliest())
-        .expect("local midnight on the 1st resolves to a real instant");
-    local.with_timezone(&Utc)
+fn first_of_month_local_midnight() -> Timestamp {
+    ZonedDateTime::now()
+        .date()
+        .first_of_month()
+        .to_zoned_datetime(TimeZone::system())
+        .expect("local midnight on the 1st resolves to an instant")
+        .timestamp()
 }
 
 #[cfg(test)]
