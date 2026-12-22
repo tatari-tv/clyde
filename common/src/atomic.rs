@@ -11,6 +11,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::time::SystemTime;
 
 use eyre::{Context, Result};
 use tempfile::NamedTempFile;
@@ -83,6 +84,51 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     }
 
     log::debug!("write_atomic: wrote {} bytes to {}", bytes.len(), path.display());
+    Ok(())
+}
+
+/// Write `bytes` to `path` as a NEW file whose modification time is `mtime`, refusing to replace
+/// anything already at `path`.
+///
+/// The temp file is created in `path`'s own parent directory, written, fsynced, and its mtime set
+/// BEFORE it is persisted with `persist_noclobber`. So the file appears at `path` complete and
+/// already carrying `mtime`: no reader ever sees a partial file or a fresh mtime, and an existing
+/// file at `path` (even one created a moment ago by someone else) is never overwritten. The
+/// collision surfaces as an error whose source is an `io::Error` of kind `AlreadyExists`.
+///
+/// Built for relocating a session transcript: the copy must keep the source mtime, because the
+/// catalog treats an mtime change as new content.
+pub fn publish_new(path: &Path, bytes: &[u8], mtime: SystemTime) -> Result<()> {
+    log::debug!(
+        "publish_new: path={} bytes={} mtime={mtime:?}",
+        path.display(),
+        bytes.len()
+    );
+
+    let parent = parent_dir(path)?;
+    let mut tmp =
+        NamedTempFile::new_in(parent).with_context(|| format!("failed to create temp file in {}", parent.display()))?;
+    tmp.write_all(bytes)
+        .with_context(|| format!("failed to write temp file for {}", path.display()))?;
+    tmp.flush()
+        .with_context(|| format!("failed to flush temp file for {}", path.display()))?;
+    tmp.as_file()
+        .sync_all()
+        .with_context(|| format!("failed to sync temp file for {}", path.display()))?;
+    tmp.as_file()
+        .set_modified(mtime)
+        .with_context(|| format!("failed to set mtime on temp file for {}", path.display()))?;
+
+    tmp.persist_noclobber(path).map_err(|e| {
+        log::warn!(
+            "publish_new: refused or failed to persist {}: {}",
+            path.display(),
+            e.error
+        );
+        eyre::Report::new(e.error).wrap_err(format!("failed to publish new file {}", path.display()))
+    })?;
+
+    log::debug!("publish_new: published {} bytes to {}", bytes.len(), path.display());
     Ok(())
 }
 

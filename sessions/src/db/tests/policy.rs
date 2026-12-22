@@ -238,13 +238,17 @@ fn record_repo_host_pairs_the_slug_and_guards_both_columns() {
         "h",
     )
     .unwrap();
-    assert!(db.record_repo_host(UUID_A, "github.com", "scottidler/claude").unwrap());
     assert!(
-        !db.record_repo_host(UUID_A, "github.com", "scottidler/claude").unwrap(),
+        db.record_repo_host(UUID_A, None, "github.com", "scottidler/claude")
+            .unwrap()
+    );
+    assert!(
+        !db.record_repo_host(UUID_A, None, "github.com", "scottidler/claude")
+            .unwrap(),
         "an unchanged pair is a no-change write"
     );
     assert!(
-        db.record_repo_host(UUID_A, "github.com", "scottidler/second-brain")
+        db.record_repo_host(UUID_A, None, "github.com", "scottidler/second-brain")
             .unwrap(),
         "a re-point on the same host rewrites the slug"
     );

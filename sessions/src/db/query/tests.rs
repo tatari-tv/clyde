@@ -139,6 +139,7 @@ fn export_work_session_derives_work_scope_and_reports_the_persisted_repo_and_enr
     .unwrap();
     db.upsert_repo(
         UUID_A,
+        None,
         &Resolved {
             repo: "tatari-tv/drata-cli".to_string(),
             source: RepoSource::GitOrigin,
@@ -585,6 +586,7 @@ fn export_repo_filter_treats_like_wildcards_as_literals() {
         .unwrap();
         db.upsert_repo(
             id,
+            None,
             &Resolved {
                 repo: repo.to_string(),
                 source: RepoSource::KnownPath,
@@ -624,6 +626,7 @@ fn export_repo_filter_matches_attribution_the_cwd_does_not_show() {
     .unwrap();
     db.upsert_repo(
         UUID_A,
+        None,
         &Resolved {
             repo: "tatari-tv/clyde".to_string(),
             source: RepoSource::FilesTouched,
@@ -799,6 +802,7 @@ fn export_repo_is_the_persisted_column_not_a_cwd_derivation() {
     .unwrap();
     db.upsert_repo(
         UUID_A,
+        None,
         &Resolved {
             repo: "tatari-tv/clyde".to_string(),
             source: RepoSource::GitOrigin,

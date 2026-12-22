@@ -31,7 +31,7 @@ impl From<SortOrder> for sessions::SortBy {
 #[command(
     name = "clyde",
     about = "Catalog, search, and resume Claude Code sessions",
-    version = env!("GIT_DESCRIBE"),
+    version = env!("BUILD_VERSION"),
     arg_required_else_help = true,
 )]
 pub struct Cli {
@@ -115,6 +115,21 @@ pub enum SessionsCommand {
     /// Omitting the `--` will cause a parse error; clyde does not interpret claude's flags.
     #[command(verbatim_doc_comment)]
     Resume(ResumeArgs),
+    /// Move a session to another project directory.
+    ///
+    /// Relocates one Claude Code session so it files under `--to`: the transcript and its `<id>/`
+    /// dir, the recorded primary `cwd`, the session's own path self-references, and the catalog row.
+    /// Afterwards `claude --resume <id>` from the target, `/resume`, and `clyde session resume` all
+    /// find it there.
+    ///
+    /// QUERY is an id, a unique id prefix, or search terms. An id-shaped argument (hex digits and
+    /// `-`) must resolve to exactly one session: unlike `resume`, it never falls through to a text
+    /// search. Every preflight refusal (a live session, an occupied destination, a cross
+    /// work/personal move, ...) exits 1 before any session file is relocated. The lazy reindex may
+    /// still refresh the catalog first; `--no-reindex` skips it. Prints
+    /// `moved <id> <old-cwd> -> <new-cwd>`.
+    #[command(verbatim_doc_comment)]
+    Move(MoveArgs),
     /// Set tags on a session (replaces existing).
     Tag(TagArgs),
     /// Reindex the catalog (incremental).
@@ -223,6 +238,19 @@ pub struct ResumeArgs {
 }
 
 #[derive(clap::Args, Debug)]
+pub struct MoveArgs {
+    /// Session id, unique id prefix, or search terms. Omit to pick among the most recent sessions.
+    #[arg(num_args = 0..)]
+    pub query: Vec<String>,
+    /// Target project directory. Must exist; it is canonicalized (Claude Code files by the physical path).
+    #[arg(long, value_name = "DIR")]
+    pub to: PathBuf,
+    /// Skip the lazy reindex before resolving.
+    #[arg(long)]
+    pub no_reindex: bool,
+}
+
+#[derive(clap::Args, Debug)]
 pub struct TagArgs {
     /// Session id or a unique prefix of it.
     pub id: String,
@@ -303,16 +331,12 @@ pub struct ExportArgs {
     pub no_reindex: bool,
 }
 
-/// Default dormancy span for staging. ONE definition, shared by `clyde session stage`'s
-/// `--dormant-after` and the in-reindex safety-net sweep, so the explicit command and the automatic
-/// one can never drift to different cutoffs.
-pub const DEFAULT_STAGE_DORMANT_AFTER: &str = "7d";
-
 #[derive(clap::Args, Debug)]
 pub struct StageArgs {
-    /// Treat a session as dormant once idle this long (e.g. 7d, 24h).
-    #[arg(long, default_value = DEFAULT_STAGE_DORMANT_AFTER)]
-    pub dormant_after: String,
+    /// Treat a session as dormant once idle this long (e.g. 7d, 24h). Default: Claude Code's
+    /// `cleanupPeriodDays` less 7d, the same cutoff `clyde session reindex` stages at.
+    #[arg(long)]
+    pub dormant_after: Option<String>,
     /// Stage every non-archived session regardless of dormancy.
     #[arg(long)]
     pub all: bool,

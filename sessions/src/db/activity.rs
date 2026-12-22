@@ -139,6 +139,15 @@ impl Db {
     /// explicit writes rather than by triggers, the row's FTS title is updated in the same transaction.
     /// Skipping that would leave search matching the old 2,000-character title while every display
     /// surface showed the new one.
+    ///
+    /// `first_prompt` rides the same write, added at `PARSE_VERSION` 3 (a hand-back's text comes from
+    /// its `origin`, and a peer record no longer sets it). It is not in `sessions_fts`, so the column is
+    /// all there is to update.
+    ///
+    /// Every row write is guarded by `AND modified = ?`: the batch runs after the reindex batch has
+    /// committed, so a transcript that changed in between has a newer `modified` on its row, written by
+    /// the content path from the newer parse. Such a row updates nothing here (fail closed), and its
+    /// FTS title is left alone with it. The returned count counts only rows the guard let through.
     pub fn set_parse_derived_many(&self, writes: &[ParseDerivedWrite]) -> Result<usize> {
         debug!("Db::set_parse_derived_many: writes={}", writes.len());
         if writes.is_empty() {
@@ -149,15 +158,26 @@ impl Db {
             let mut written = 0usize;
             for w in writes {
                 let n = tx.execute(
-                    "UPDATE sessions SET activity_at=?2, title=?3, parse_version=?4 WHERE session_id=?1",
+                    "UPDATE sessions SET activity_at=?2, title=?3, \
+                     first_prompt=CASE WHEN archived=0 THEN ?4 ELSE first_prompt END, parse_version=?5 \
+                     WHERE session_id=?1 AND modified=?6",
                     params![
                         w.session_id,
                         w.activity_at.map(|d| d.to_rfc3339()),
                         w.title,
-                        session::PARSE_VERSION
+                        w.first_prompt,
+                        session::PARSE_VERSION,
+                        w.modified.to_rfc3339(),
                     ],
                 )?;
                 written += n;
+                if n == 0 {
+                    debug!(
+                        "Db::set_parse_derived_many: session_id={} skipped, row gone or modified moved",
+                        w.session_id
+                    );
+                    continue;
+                }
                 // Keep the FTS title in step with the column, in this same transaction. Scoped by
                 // the session's rowid via a subquery rather than a separate SELECT, so a row that
                 // vanished between the two statements updates nothing instead of the wrong rowid.
@@ -174,6 +194,33 @@ impl Db {
         debug!("Db::set_parse_derived_many: backfilled {written} rows (updated_at unchanged)");
         Ok(written)
     }
+
+    /// Replace a session's body search row, keyed by session id, for the `PARSE_VERSION` backfill.
+    ///
+    /// The reindex calls this inline in its [`super::Upsert::Backfilled`] arm, inside the reindex batch
+    /// transaction, so no parsed body outlives its own iteration. `sessions_body_fts` carries no
+    /// trigger (only `sessions` does), so this write cannot move the export revision and needs no
+    /// suppression. Archived rows are left alone: the reindex never re-parses their full layout, so a
+    /// backfill reaching one may hold only part of its transcript. Returns `false` when no live row
+    /// with that id exists.
+    pub(crate) fn rebuild_body_fts_of(&self, session_id: &str, body: &str) -> Result<bool> {
+        trace!("Db::rebuild_body_fts_of: session_id={session_id} chars={}", body.len());
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM sessions WHERE session_id = ?1 AND archived = 0",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match id {
+            Some(id) => {
+                self.rebuild_body_fts(id, body)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
 }
 
 /// One row's worth of parse-derived columns for [`Db::set_parse_derived_many`].
@@ -188,4 +235,9 @@ pub struct ParseDerivedWrite {
     /// The re-derived display title (`session::ParsedSession::title`), or `None` when the session has
     /// no titleable source at all.
     pub title: Option<String>,
+    /// The re-derived `session::ParsedSession::first_prompt`, already capped by the parse.
+    pub first_prompt: Option<String>,
+    /// The parsed transcript mtime the values above were derived from, stored exactly as
+    /// `Db::upsert_session` stores `modified`. The write applies only while the row still carries it.
+    pub modified: DateTime<Utc>,
 }

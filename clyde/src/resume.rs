@@ -34,7 +34,7 @@ const RECENT_LIMIT: usize = 50;
 
 /// What a resume query resolved to, before any picking.
 #[derive(Debug)]
-enum Resolution {
+pub(crate) enum Resolution {
     /// Resume this id directly. `announce` prints the one-hit stderr line.
     One {
         id: String,
@@ -75,14 +75,16 @@ fn resolution_from_id(matches: &[String], arg: &str) -> Option<Resolution> {
     }
 }
 
-/// Map a search response to a [`Resolution`]. Auto-resume only a single AND hit from an untruncated
-/// list: a lone OR-fallback hit matched only some words, and a truncated list may hide others.
-fn resolution_from_search(results: SearchResults, query: &str) -> Resolution {
+/// Map a search response to a [`Resolution`]. Under [`AutoPick::IdOrText`], auto-select only a
+/// single AND hit from an untruncated list: a lone OR-fallback hit matched only some words, and a
+/// truncated list may hide others. Under [`AutoPick::IdOnly`] a text hit is never auto-selected.
+fn resolution_from_search(results: SearchResults, query: &str, auto_pick: AutoPick) -> Resolution {
     let n = results.results.len();
     if n == 0 {
         return Resolution::NoMatch;
     }
-    if !results.truncated
+    if auto_pick == AutoPick::IdOrText
+        && !results.truncated
         && results.fallback.is_none()
         && let [hit] = results.results.as_slice()
     {
@@ -95,16 +97,35 @@ fn resolution_from_search(results: SearchResults, query: &str) -> Resolution {
         format!("showing the first {n} matches (truncated); refine the query")
     } else if results.fallback == Some(Fallback::Or) {
         "no session matched all terms; showing any-term matches".to_string()
+    } else if n == 1 {
+        format!("1 session matches {query:?}")
     } else {
         format!("{n} sessions match {query:?}")
     };
     Resolution::Pick { results, header }
 }
 
+/// What a query may select without the operator choosing it in the picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoPick {
+    /// `resume`: an id-shaped arg that is not exactly one id falls through to search (a hex word may
+    /// be an ordinary word), and a single untruncated AND hit is selected.
+    IdOrText,
+    /// `move`, a destructive verb, which never auto-picks a session by body text: an id-shaped arg
+    /// never searches (no match is [`Resolution::NoMatch`], 2+ matches an error), and any text
+    /// search, even one hit, goes to the picker (or prints and exits 1 without a TTY).
+    IdOnly,
+}
+
 /// No query lists the most recent sessions. Otherwise the id path first (one exact `resolve_id`
 /// hit), else the same search `session search` runs: archived excluded, default limit, relevance order.
-fn resolve_query(db: &Db, query: &[String]) -> Result<Resolution> {
-    log::debug!("resolve_query: query={query:?}");
+pub(crate) fn resolve_query(db: &Db, query: &[String]) -> Result<Resolution> {
+    resolve_query_with(db, query, AutoPick::IdOrText)
+}
+
+/// [`resolve_query`] with what may be auto-selected chosen by the caller.
+pub(crate) fn resolve_query_with(db: &Db, query: &[String], auto_pick: AutoPick) -> Result<Resolution> {
+    log::debug!("resolve_query: query={query:?} auto_pick={auto_pick:?}");
     if query.is_empty() {
         let records = db.list(&Filters {
             limit: Some(RECENT_LIMIT),
@@ -119,6 +140,14 @@ fn resolve_query(db: &Db, query: &[String]) -> Result<Resolution> {
             log::debug!("resolve_query: {arg:?} resolved as an id");
             return Ok(resolution);
         }
+        if auto_pick == AutoPick::IdOnly {
+            return match matches.len() {
+                0 => Ok(Resolution::NoMatch),
+                n => Err(eyre::eyre!(
+                    "{arg:?} is ambiguous ({n} sessions share that id prefix); pass a longer prefix"
+                )),
+            };
+        }
         log::debug!(
             "resolve_query: {arg:?} matched {} ids, not exactly one; searching instead",
             matches.len()
@@ -132,7 +161,48 @@ fn resolve_query(db: &Db, query: &[String]) -> Result<Resolution> {
         results.fallback,
         results.truncated
     );
-    Ok(resolution_from_search(results, &joined))
+    Ok(resolution_from_search(results, &joined, auto_pick))
+}
+
+/// Turn a [`Resolution`] into one session id, or `None` when the picker was cancelled. Zero matches,
+/// several candidates without a TTY, and a picker failure print and exit 1 here; several candidates
+/// on a TTY, or no query at all, go through the fzf picker. The bool is the one-hit announce flag.
+pub(crate) fn settle(resolution: Resolution, query: &[String]) -> Option<(String, bool)> {
+    match resolution {
+        Resolution::One { id, announce } => Some((id, announce)),
+        Resolution::NoMatch => {
+            eprintln!("{} no session matches {:?}", "✗".red(), query.join(" "));
+            std::process::exit(1);
+        }
+        Resolution::Pick { results, header } => {
+            log::debug!("settle: {} candidates, header={header:?}", results.results.len());
+            // Gate on stdin only: fzf draws on /dev/tty, so a piped stdout does not matter.
+            if !std::io::stdin().is_terminal() {
+                print_hits(&results);
+                eprintln!(
+                    "{} {}",
+                    "✗".red(),
+                    no_tty_message(results.results.len(), results.truncated)
+                );
+                std::process::exit(1);
+            }
+            picked(pick::pick(&results, &header)).map(|id| (id, false))
+        }
+        Resolution::Recent { records } => {
+            log::debug!("settle: no query, {} recent candidates", records.len());
+            if records.is_empty() {
+                eprintln!("{} no sessions in the catalog", "✗".red());
+                std::process::exit(1);
+            }
+            if !std::io::stdin().is_terminal() {
+                print_records(&records);
+                eprintln!("{} {}", "✗".red(), no_tty_recent_message(records.len()));
+                std::process::exit(1);
+            }
+            let header = format!("{} most recent sessions", records.len());
+            picked(pick::pick_records(&records, &header)).map(|id| (id, false))
+        }
+    }
 }
 
 /// What `resume` should do, computed from a resolved [`SessionRecord`] by [`plan_resume`]. Returned
@@ -206,46 +276,8 @@ pub(crate) fn cmd_resume(db: &Db, args: ResumeArgs) -> Result<ResumeAction> {
         args.extra.len()
     );
     lazy_reindex(db, args.no_reindex);
-    let (id, announce) = match resolve_query(db, &args.query)? {
-        Resolution::One { id, announce } => (id, announce),
-        Resolution::NoMatch => {
-            eprintln!("{} no session matches {:?}", "✗".red(), args.query.join(" "));
-            std::process::exit(1);
-        }
-        Resolution::Pick { results, header } => {
-            log::debug!("cmd_resume: {} candidates, header={header:?}", results.results.len());
-            // Gate on stdin only: fzf draws on /dev/tty, so a piped stdout does not matter.
-            if !std::io::stdin().is_terminal() {
-                print_hits(&results);
-                eprintln!(
-                    "{} {}",
-                    "✗".red(),
-                    no_tty_message(results.results.len(), results.truncated)
-                );
-                std::process::exit(1);
-            }
-            match picked(pick::pick(&results, &header)) {
-                Some(id) => (id, false),
-                None => return Ok(ResumeAction::Cancelled),
-            }
-        }
-        Resolution::Recent { records } => {
-            log::debug!("cmd_resume: no query, {} recent candidates", records.len());
-            if records.is_empty() {
-                eprintln!("{} no sessions in the catalog", "✗".red());
-                std::process::exit(1);
-            }
-            if !std::io::stdin().is_terminal() {
-                print_records(&records);
-                eprintln!("{} {}", "✗".red(), no_tty_recent_message(records.len()));
-                std::process::exit(1);
-            }
-            let header = format!("{} most recent sessions", records.len());
-            match picked(pick::pick_records(&records, &header)) {
-                Some(id) => (id, false),
-                None => return Ok(ResumeAction::Cancelled),
-            }
-        }
+    let Some((id, announce)) = settle(resolve_query(db, &args.query)?, &args.query) else {
+        return Ok(ResumeAction::Cancelled);
     };
     let rec = db
         .get(&id)?

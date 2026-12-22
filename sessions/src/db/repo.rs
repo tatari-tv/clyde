@@ -76,7 +76,12 @@ impl Db {
     ///
     /// No-op (0 rows) for a session id absent from the catalog; the row must already exist (created
     /// by [`Db::upsert_session`]) before this is called.
-    pub fn upsert_repo(&self, session_id: &str, resolved: &Resolved) -> Result<()> {
+    ///
+    /// `if_cwd`: the cwd the repo chain probed. `Some` writes only while the row's `cwd` still IS
+    /// that value, so a chain that read the row before a `clyde session move` committed cannot
+    /// write facts about the OLD cwd onto the moved row (0 rows, skipped; the next pass resolves
+    /// against the current cwd). `None` writes unconditionally, for callers with no stale snapshot.
+    pub fn upsert_repo(&self, session_id: &str, if_cwd: Option<&str>, resolved: &Resolved) -> Result<()> {
         let rank = resolved.source.rank();
         debug!(
             "Db::upsert_repo: session_id={session_id} repo={} source={} rank={rank}",
@@ -84,8 +89,8 @@ impl Db {
         );
         let improved = self.conn.execute(
             "UPDATE sessions SET repo = ?3, repo_source = ?4, repo_rank = ?2 \
-             WHERE session_id = ?1 AND ?2 < repo_rank",
-            params![session_id, rank, resolved.repo, resolved.source.as_str()],
+             WHERE session_id = ?1 AND ?2 < repo_rank AND (?5 IS NULL OR cwd IS ?5)",
+            params![session_id, rank, resolved.repo, resolved.source.as_str(), if_cwd],
         )?;
         debug!("Db::upsert_repo: session_id={session_id} improved={}", improved > 0);
         Ok(())

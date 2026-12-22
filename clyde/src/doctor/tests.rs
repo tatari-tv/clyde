@@ -3,7 +3,7 @@
 use super::*;
 use crate::bootstrap::Paths;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 /// Build a `Paths` rooted under `root`; the caller holds the owning `TempDir`.
@@ -42,7 +42,7 @@ fn healthy_when_everything_resolves_to_clyde() {
     fs::write(&sl, "#!/usr/bin/env bash\nclyde cost today --total\n").unwrap();
     seed_clyde_events_db(&paths, 4);
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(report.healthy(), "expected healthy: {report:?}");
     assert_eq!(report.events_db_rows, Some(4));
     assert_eq!(report.hook_global, Target::Clyde);
@@ -61,7 +61,7 @@ fn unhealthy_with_legacy_hook() {
     )
     .unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(!report.healthy());
     assert_eq!(report.hook_global, Target::Legacy("claude-permit"));
 }
@@ -74,7 +74,7 @@ fn unhealthy_when_events_db_stranded_at_legacy_path() {
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     fs::write(&legacy, b"db").unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(report.events_db_at_legacy);
     assert!(!report.healthy());
 }
@@ -90,7 +90,7 @@ fn unhealthy_when_both_events_dbs_present() {
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     fs::write(&legacy, b"db").unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(report.events_db_at_clyde);
     assert!(report.events_db_at_legacy);
     assert!(
@@ -104,7 +104,7 @@ fn absent_integrations_are_not_unhealthy() {
     let dir = TempDir::new().unwrap();
     let paths = paths_under(dir.path());
     // Nothing seeded: a clean machine with no integrations is healthy (nothing to repoint).
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(report.healthy());
     assert_eq!(report.hook_global, Target::Absent);
     assert_eq!(report.statusline, Target::Absent);
@@ -118,7 +118,7 @@ fn legacy_only_cost_config_is_unhealthy() {
     fs::create_dir_all(ccu.parent().unwrap()).unwrap();
     fs::write(&ccu, "log-level: info\n").unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(!report.healthy());
     assert!(report.legacy_state.iter().any(|c| c.contains("ccu")));
 }
@@ -130,7 +130,7 @@ fn legacy_klod_dirs_are_unhealthy() {
     fs::create_dir_all(paths.xdg_data.join("klod")).unwrap();
     fs::create_dir_all(paths.xdg_config.join("klod")).unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(!report.healthy());
     assert!(report.legacy_state.iter().any(|c| c.contains("klod data dir")));
     assert!(report.legacy_state.iter().any(|c| c.contains("klod config dir")));
@@ -147,7 +147,7 @@ fn legacy_permit_config_and_pricing_override_are_unhealthy() {
     fs::create_dir_all(cr_pricing.parent().unwrap()).unwrap();
     fs::write(&cr_pricing, "{}").unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert!(!report.healthy());
     assert!(report.legacy_state.iter().any(|c| c.contains("permit config")));
     assert!(report.legacy_state.iter().any(|c| c.contains("pricing override")));
@@ -166,7 +166,7 @@ fn mixed_statusline_reads_as_legacy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.statusline, Target::Legacy("ccu"));
     assert!(!report.healthy());
 }
@@ -186,7 +186,7 @@ fn mixed_hook_reads_as_legacy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.hook_global, Target::Legacy("claude-permit"));
     assert!(!report.healthy());
 }
@@ -208,7 +208,7 @@ fn clyde_service_with_klod_execstart_is_legacy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.timer, Target::Legacy("klod"));
     assert_eq!(report.timer_unit.as_deref(), Some("clyde-enrich.service"));
     assert!(report.timer_execstart.as_deref().unwrap().contains("klod"));
@@ -234,7 +234,7 @@ fn clyde_service_with_stale_sessions_subcommand_is_legacy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.timer, Target::Legacy("sessions enrich"));
     assert_eq!(report.timer_unit.as_deref(), Some("clyde-enrich.service"));
     assert!(!report.healthy());
@@ -247,7 +247,7 @@ fn log_locations_always_report_the_unified_clyde_logs_dir() {
     let dir = TempDir::new().unwrap();
     let paths = paths_under(dir.path());
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     let unified = paths.xdg_data.join("clyde").join("logs");
     assert_eq!(
         report.log_locations,
@@ -270,7 +270,7 @@ fn legacy_log_dirs_are_listed_but_do_not_affect_healthy() {
     fs::create_dir_all(paths.xdg_data.join("ccu").join("logs")).unwrap();
     fs::create_dir_all(paths.xdg_data.join("claude-permit").join("logs")).unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.legacy_log_dirs.len(), 2);
     assert!(
         report
@@ -304,7 +304,7 @@ fn clyde_service_with_clyde_execstart_is_healthy() {
     )
     .unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.timer, Target::Clyde);
     assert_eq!(report.timer_unit.as_deref(), Some("clyde-enrich.service"));
     assert!(report.healthy());
@@ -321,7 +321,7 @@ fn diagnose_with_enrich_unit(paths: &Paths, body: &str) -> Report {
         .join("clyde-enrich.service");
     fs::create_dir_all(unit.parent().unwrap()).unwrap();
     fs::write(&unit, body).unwrap();
-    diagnose(paths).unwrap()
+    diagnose(paths, &[], None).unwrap()
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn a_dangling_klod_enable_symlink_is_unhealthy_and_names_its_path() {
     );
     assert!(fs::symlink_metadata(&link).is_ok(), "the link itself must be present");
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
 
     assert!(
         !report.healthy(),
@@ -453,7 +453,7 @@ fn a_bare_klod_timer_unit_names_its_path() {
     fs::create_dir_all(&user).unwrap();
     fs::write(user.join("klod-enrich.timer"), "[Timer]\nOnCalendar=daily\n").unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
 
     assert!(!report.healthy());
     assert_eq!(report.timer, Target::Legacy("klod"));
@@ -475,7 +475,7 @@ fn non_klod_legacy_state_is_not_klod_residue() {
     fs::create_dir_all(ccu.parent().unwrap()).unwrap();
     fs::write(&ccu, "x: 1\n").unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
 
     assert!(!report.healthy(), "unmigrated ccu config is still unhealthy");
     assert!(
@@ -504,7 +504,7 @@ fn a_bare_klod_service_unit_is_unhealthy_and_names_its_path() {
     )
     .unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
 
     assert!(!report.healthy(), "a surviving klod service unit must fail loud");
     assert_eq!(report.timer, Target::Legacy("klod"));
@@ -529,7 +529,7 @@ fn doctor_reports_the_reindex_timer_absent_when_never_installed() {
     let dir = TempDir::new().unwrap();
     let paths = paths_under(dir.path());
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.reindex_timer, Target::Absent);
     // Absence is a NOTE, not an unhealthy verdict: scheduling is a host policy choice, and doctor
     // must not fail over one.
@@ -546,7 +546,7 @@ fn doctor_reports_the_reindex_timer_present_when_fully_installed() {
     let paths = paths_under(dir.path());
     crate::bootstrap::install_clyde_reindex_timer(&paths).unwrap();
 
-    let report = diagnose(&paths).unwrap();
+    let report = diagnose(&paths, &[], None).unwrap();
     assert_eq!(report.reindex_timer, Target::Clyde);
 }
 
@@ -566,7 +566,7 @@ fn doctor_reports_absent_when_any_single_reindex_piece_is_missing() {
         };
         fs::remove_file(&path).unwrap();
 
-        let report = diagnose(&paths).unwrap();
+        let report = diagnose(&paths, &[], None).unwrap();
         assert_eq!(
             report.reindex_timer,
             Target::Absent,
@@ -686,141 +686,125 @@ fn a_dangling_symlink_is_not_a_pair() {
     );
 }
 
-fn write_settings(path: &Path, body: &str) -> std::path::PathBuf {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, body).unwrap();
-    path.to_path_buf()
-}
-
-/// A managed dir and a user settings path under `root`, neither created.
-fn retention_paths(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    (root.join("etc-claude-code"), root.join("home").join("settings.json"))
+#[test]
+fn a_discovery_failure_never_replaces_the_settings_window() {
+    let dir = TempDir::new().unwrap();
+    let paths = paths_under(dir.path());
+    let failure = Discovery::Catalog("sessions.db: locked".to_string());
+    let report = diagnose(&paths, &[], Some(failure.clone())).unwrap();
+    assert_eq!(
+        report.transcript_retention,
+        crate::retention::Retention::Default,
+        "the window still comes from the Claude settings files, never the catalog"
+    );
+    assert_eq!(report.retention_discovery, Some(failure));
 }
 
 #[test]
-fn retention_defaults_to_30_and_warns_when_no_file_sets_it() {
-    let dir = TempDir::new().unwrap();
-    let (managed, user) = retention_paths(dir.path());
-    write_settings(&user, r#"{"model":"opus"}"#);
-
-    let r = transcript_retention(&managed, &user);
-    assert_eq!(r, Retention::Default);
-    assert_eq!(r.days(), Some(30));
-    assert!(r.needs_warning());
+fn staging_line_reports_the_catalog_fallback() {
+    let line = staging_line(
+        &crate::retention::Retention::Default,
+        Some(&Discovery::Catalog("sessions.db: locked".to_string())),
+    );
+    assert!(line.contains("after 7d idle"), "{line}");
+    assert!(
+        line.contains("catalog unreadable, so at most 7d: sessions.db: locked"),
+        "{line}"
+    );
 }
 
 #[test]
-fn retention_of_90_from_the_user_file_does_not_warn() {
-    let dir = TempDir::new().unwrap();
-    let (managed, user) = retention_paths(dir.path());
-    write_settings(&user, r#"{"cleanupPeriodDays": 90}"#);
-
-    let r = transcript_retention(&managed, &user);
-    assert_eq!(r, Retention::Set { days: 90, file: user });
-    assert!(!r.needs_warning());
+fn staging_line_says_a_bad_config_stops_staging() {
+    let line = staging_line(
+        &crate::retention::Retention::Default,
+        Some(&Discovery::Config("unknown key `foo`".to_string())),
+    );
+    assert!(line.contains("not running"), "{line}");
+    assert!(
+        !line.contains("after 7d idle"),
+        "a bad config applies no fallback: {line}"
+    );
 }
 
 #[test]
-fn retention_below_90_warns() {
-    let dir = TempDir::new().unwrap();
-    let (managed, user) = retention_paths(dir.path());
-    write_settings(&user, r#"{"cleanupPeriodDays": 89}"#);
-
-    let r = transcript_retention(&managed, &user);
-    assert_eq!(r.days(), Some(89));
-    assert!(r.needs_warning());
+fn staging_line_with_no_failure_reports_the_window() {
+    let line = staging_line(&crate::retention::Retention::Default, None);
+    assert!(line.contains("after 23d idle"), "{line}");
 }
 
-#[test]
-fn retention_from_the_managed_file_beats_the_user_file() {
-    let dir = TempDir::new().unwrap();
-    let (managed, user) = retention_paths(dir.path());
-    let main = write_settings(&managed.join("managed-settings.json"), r#"{"cleanupPeriodDays": 14}"#);
-    write_settings(&user, r#"{"cleanupPeriodDays": 90}"#);
-
-    let r = transcript_retention(&managed, &user);
-    assert_eq!(r, Retention::Set { days: 14, file: main });
-    assert!(r.needs_warning());
-}
-
-#[test]
-fn retention_from_a_later_managed_drop_in_replaces_an_earlier_one() {
-    let dir = TempDir::new().unwrap();
-    let (managed, user) = retention_paths(dir.path());
-    write_settings(&managed.join("managed-settings.json"), r#"{"cleanupPeriodDays": 120}"#);
-    let d = managed.join("managed-settings.d");
-    write_settings(&d.join("10-a.json"), r#"{"cleanupPeriodDays": 100}"#);
-    let last = write_settings(&d.join("20-b.json"), r#"{"cleanupPeriodDays": 7}"#);
-    write_settings(&d.join("30-c.json"), r#"{"model":"opus"}"#);
-    // Ignored by Claude Code: hidden, and not `.json`.
-    write_settings(&d.join(".99-hidden.json"), r#"{"cleanupPeriodDays": 365}"#);
-    write_settings(&d.join("99-notes.txt"), r#"{"cleanupPeriodDays": 365}"#);
-    write_settings(&user, r#"{"cleanupPeriodDays": 90}"#);
-
-    let r = transcript_retention(&managed, &user);
-    assert_eq!(r, Retention::Set { days: 7, file: last });
-    assert!(r.needs_warning());
-}
-
-#[test]
-fn retention_that_is_not_a_whole_number_of_at_least_one_is_invalid_and_warns() {
-    let dir = TempDir::new().unwrap();
-    let (managed, user) = retention_paths(dir.path());
-    for raw in [r#"0"#, r#""90""#, r#"-5"#, r#"1.5"#] {
-        write_settings(&user, &format!(r#"{{"cleanupPeriodDays": {raw}}}"#));
-        let r = transcript_retention(&managed, &user);
-        assert_eq!(
-            r,
-            Retention::Invalid {
-                raw: raw.to_string(),
-                file: user.clone()
-            },
-            "raw={raw}"
-        );
-        assert!(r.needs_warning(), "raw={raw}");
+fn session_in(sid: &str, cwd: Option<&Path>) -> session::ParsedSession {
+    session::ParsedSession {
+        session_id: sid.to_string(),
+        cwd: cwd.map(Path::to_path_buf),
+        project_dir: PathBuf::from("/home/user/.claude/projects/-home-user-repos-foo"),
+        ai_title: None,
+        first_prompt: None,
+        command_name: None,
+        git_branch: None,
+        model: None,
+        n_msgs: 1,
+        created: None,
+        activity_at: None,
+        modified: "2026-04-10T10:00:00Z".parse().unwrap(),
+        body: String::new(),
+        jsonl_paths: vec![PathBuf::from(format!("/tmp/{sid}.jsonl"))],
     }
 }
 
 #[test]
-fn an_unparseable_managed_file_is_reported_not_skipped_for_the_user_value() {
+fn catalog_project_dirs_include_the_cataloged_cwds() {
     let dir = TempDir::new().unwrap();
-    let (managed, user) = retention_paths(dir.path());
-    let broken = write_settings(&managed.join("managed-settings.json"), "{not json");
-    write_settings(&user, r#"{"cleanupPeriodDays": 120}"#);
+    let project = dir.path().join("work").join("proj");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    let db_path = dir.path().join("sessions.db");
+    let db = sessions::Db::open_at(&db_path).unwrap();
+    db.upsert_session(
+        &session_in("9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042", Some(&project)),
+        "desk",
+    )
+    .unwrap();
+    drop(db);
 
-    let r = transcript_retention(&managed, &user);
-    assert!(
-        matches!(&r, Retention::Unreadable { file, .. } if *file == broken),
-        "got {r:?}"
-    );
-    assert_eq!(r.days(), None);
-    assert!(r.needs_warning());
+    let (dirs, failure) = catalog_project_dirs(&db_path, &[]);
+    assert_eq!(dirs, vec![project], "a cataloged project's settings feed the window");
+    assert_eq!(failure, None);
 }
 
 #[test]
-fn an_unparseable_managed_drop_in_is_reported() {
+fn a_missing_catalog_lists_the_clones_and_is_never_created() {
     let dir = TempDir::new().unwrap();
-    let (managed, user) = retention_paths(dir.path());
-    write_settings(&managed.join("managed-settings.json"), r#"{"cleanupPeriodDays": 120}"#);
-    let broken = write_settings(&managed.join("managed-settings.d").join("10-x.json"), "[1, 2]");
+    let clone = dir.path().join("repos").join("org").join("repo");
+    fs::create_dir_all(clone.join(".git")).unwrap();
+    let db_path = dir.path().join("sessions.db");
 
-    let r = transcript_retention(&managed, &user);
-    assert!(
-        matches!(&r, Retention::Unreadable { file, .. } if *file == broken),
-        "got {r:?}"
-    );
+    let (dirs, failure) = catalog_project_dirs(&db_path, &[dir.path().join("repos")]);
+    assert_eq!(dirs, vec![clone]);
+    assert_eq!(failure, None);
+    assert!(!db_path.exists(), "doctor is read-only: it never creates the catalog");
 }
 
 #[test]
-fn an_unparseable_user_file_is_reported() {
+fn an_unreadable_catalog_keeps_the_clones_and_names_the_catalog() {
     let dir = TempDir::new().unwrap();
-    let (managed, user) = retention_paths(dir.path());
-    write_settings(&user, "{not json");
+    let clone = dir.path().join("repos").join("org").join("repo");
+    fs::create_dir_all(clone.join(".git")).unwrap();
+    let db_path = dir.path().join("sessions.db");
+    fs::write(&db_path, b"this is not a sqlite database, not even close to one").unwrap();
 
-    let r = transcript_retention(&managed, &user);
-    assert!(
-        matches!(&r, Retention::Unreadable { file, .. } if *file == user),
-        "got {r:?}"
-    );
-    assert!(r.needs_warning());
+    let (dirs, failure) = catalog_project_dirs(&db_path, &[dir.path().join("repos")]);
+    assert_eq!(dirs, vec![clone]);
+    match failure {
+        Some(Discovery::Catalog(why)) => assert!(why.contains("sessions.db"), "{why}"),
+        other => panic!("expected a catalog failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn staging_line_with_an_unreadable_catalog_keeps_a_shorter_readable_window() {
+    let short = crate::retention::Retention::Set {
+        days: 10,
+        file: PathBuf::from("/home/u/.claude/settings.json"),
+    };
+    let line = staging_line(&short, Some(&Discovery::Catalog("sessions.db: locked".to_string())));
+    assert!(line.contains("after 3d idle"), "{line}");
 }
