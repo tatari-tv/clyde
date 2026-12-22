@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 
 /// One row of the `sessions` table: the navigational record for a single session.
@@ -37,7 +37,8 @@ pub struct SessionRecord {
     pub repo_source: Option<String>,
     pub model: Option<String>,
     pub n_msgs: i64,
-    pub created: Option<DateTime<Utc>>,
+    #[serde(with = "common::time::rfc3339::option")]
+    pub created: Option<Timestamp>,
     /// MAX message timestamp from the transcript (schema v11): real activity time. `None` on a row
     /// written before the v11 backfill reached it, and legitimately `None` for a transcript with no
     /// parseable `timestamp` on any record. Read through [`Self::dormancy_at`], never directly, so the
@@ -48,9 +49,10 @@ pub struct SessionRecord {
     /// consumer asked for, and the response is char-capped (`SEARCH_RESPONSE_MAX_CHARS`), so those
     /// bytes come straight out of the hit budget -- measured, it cost one hit at the cap.
     #[serde(skip)]
-    pub activity_at: Option<DateTime<Utc>>,
+    pub activity_at: Option<Timestamp>,
     /// Parent transcript mtime -- the incremental-reindex skip key.
-    pub modified: DateTime<Utc>,
+    #[serde(with = "common::time::rfc3339")]
+    pub modified: Timestamp,
     /// Phase 4 (cr migration) populates cost; `None` for now.
     pub cost: Option<f64>,
     pub host: String,
@@ -72,7 +74,7 @@ impl SessionRecord {
     /// Why this exists: `modified` is filesystem mtime, so a Syncthing sync, a restore, or a `cp -r`
     /// resets it wholesale and every session on the host stops looking dormant. That silently
     /// suppresses the staging sweep standing between a dormant session and permanent unpriceability.
-    pub fn dormancy_at(&self) -> DateTime<Utc> {
+    pub fn dormancy_at(&self) -> Timestamp {
         self.activity_at.unwrap_or(self.modified)
     }
 }
@@ -179,11 +181,11 @@ pub struct Filters {
     /// `tatari-tv/clyde`), never against cwd / project_dir.
     pub repo: Option<String>,
     /// Only sessions modified at or after this instant.
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
     /// Only sessions modified at or before this instant (Phase 3, `report` M2 session-level
     /// windowing: `since <= s.modified <= until`). `None` leaves the window open-ended, matching
     /// today's `since`-only behavior.
-    pub until: Option<DateTime<Utc>>,
+    pub until: Option<Timestamp>,
     /// Require this tag.
     pub tag: Option<String>,
     /// Substring match against the model id.
@@ -326,7 +328,8 @@ pub struct EnrichSummary {
     pub skipped_empty: usize,
     pub failed: usize,
     /// Most recent successful enrichment across all sessions (the last-successful-sweep probe).
-    pub last_enriched_at: Option<DateTime<Utc>>,
+    #[serde(with = "common::time::rfc3339::option")]
+    pub last_enriched_at: Option<Timestamp>,
 }
 
 /// Counts from a staging sweep (Phase 1.5).

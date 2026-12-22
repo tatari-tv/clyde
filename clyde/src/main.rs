@@ -14,6 +14,8 @@ mod relocate;
 mod resume;
 mod retention;
 
+use common::time::TimestampExt;
+use jiff::{SignedDuration, Timestamp};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -408,7 +410,7 @@ fn cmd_export(db: &Db, args: ExportArgs, tz: common::DateTz) -> Result<()> {
     } else if args.with_body || args.max_body_bytes.is_some() {
         eyre::bail!("--with-body/--max-body-bytes require --id");
     }
-    let now = chrono::Utc::now();
+    let now = Timestamp::now();
     let dormant_after = dormant_after_duration(&args.dormant_after, tz, now)?;
     let since = match args.since.as_deref() {
         Some(s) => Some(sessions::parse_since(s, tz)?),
@@ -478,15 +480,11 @@ fn cmd_export_one(
 }
 
 /// Convert a `--dormant-after` span (e.g. `7d`, `24h`; same convention as `stage`/`enrich`'s
-/// `--dormant-after`) into the [`chrono::Duration`] threshold [`ExportContext::dormant_after`]
+/// `--dormant-after`) into the [`Duration`] threshold [`ExportContext::dormant_after`]
 /// wants, by reusing the shared [`sessions::parse_since`] span parser: `parse_since` resolves a
 /// span to the instant that long ago, and the duration back to `now` recovers the span itself
 /// (correct seam -- no second span parser to keep in sync with `common::since`).
-fn dormant_after_duration(
-    span: &str,
-    tz: common::DateTz,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<chrono::Duration> {
+fn dormant_after_duration(span: &str, tz: common::DateTz, now: Timestamp) -> Result<SignedDuration> {
     let cutoff = sessions::parse_since(span, tz)?;
     Ok(now - cutoff)
 }
@@ -729,8 +727,8 @@ fn cmd_stage(db: &Db, args: StageArgs, cfg: &common::config::Config) -> Result<(
 /// comes from the files that can be read, capped at the fallback
 /// ([`retention::catalog_unreadable_cutoff`]), so staging (and everything `reindex` runs after it)
 /// still happens.
-fn staging_cutoff(db: &Db, repo_roots: &[PathBuf]) -> chrono::DateTime<chrono::Utc> {
-    let now = chrono::Utc::now();
+fn staging_cutoff(db: &Db, repo_roots: &[PathBuf]) -> Timestamp {
+    let now = Timestamp::now();
     let home = dirs::home_dir();
     if home.is_none() {
         warn!("staging_cutoff: no home dir, so no user settings file; using managed and project settings");
@@ -902,7 +900,7 @@ fn cmd_scope(db: &Db, args: cli::ScopeArgs) -> Result<()> {
         );
     }
     let scope = scope.to_ascii_lowercase();
-    if db.set_scope_override(&id, &scope, reason, &actor, chrono::Utc::now())? {
+    if db.set_scope_override(&id, &scope, reason, &actor, Timestamp::now())? {
         println!(
             "{} {} scope override set to {} by {}",
             "✓".green(),
@@ -1051,7 +1049,7 @@ fn truncate_title(raw: &str) -> String {
 /// `msgs_width` right-justifies the message count so the title column lines up across rows.
 fn print_record_line(rec: &SessionRecord, msgs_width: usize) {
     let title = display_title(rec);
-    let date = rec.modified.format("%Y-%m-%d");
+    let date = rec.modified.strftime("%Y-%m-%d");
     let tags = if rec.tags.is_empty() {
         String::new()
     } else {
@@ -1214,7 +1212,7 @@ fn print_doctor(summary: &EnrichSummary) {
     }
     let last = summary
         .last_enriched_at
-        .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+        .map(|d| d.strftime("%Y-%m-%d %H:%M UTC").to_string())
         .unwrap_or_else(|| "never".to_string());
     println!(
         "{} {} sessions: enriched {}, never-enriched {}, skipped-personal {}, skipped-empty {}, failed {}",

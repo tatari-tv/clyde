@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use common::time::parse_rfc3339;
+use jiff::civil::Date;
 use std::path::Path;
 
 use super::*;
@@ -320,18 +322,11 @@ fn by_day_dedupe_keeps_the_first_records_timestamp() {
     )
     .unwrap();
     let f = ex(path.to_str().unwrap());
-    let day = chrono::NaiveDate::from_ymd_opt(2026, 4, 2).unwrap();
+    let day = Date::constant(2026, 4, 2);
     assert_eq!(f.parent.by_day.keys().copied().collect::<Vec<_>>(), vec![day]);
     assert_eq!(f.parent.by_day[&day]["claude-opus-4-8"].input, 10);
     assert!(f.undated.is_empty());
-    assert_eq!(
-        f.earliest,
-        Some(
-            chrono::DateTime::parse_from_rfc3339("2026-04-02T23:59:59Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc)
-        )
-    );
+    assert_eq!(f.earliest, Some(parse_rfc3339("2026-04-02T23:59:59Z").unwrap()));
     assert!(
         f.mtime.is_some(),
         "extract records the file mtime for the begin fallback"

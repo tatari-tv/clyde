@@ -7,8 +7,9 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use common::repo::ptn::ReposlugPtn;
+use common::time::day_span;
+use jiff::{SignedDuration, Timestamp};
 use session::{ParsedSession, ScopePolicy};
 
 use crate::db::{Db, EnrichSuccess};
@@ -16,7 +17,7 @@ use crate::export::EnrichStatus;
 
 const UUID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 
-fn parsed(session_id: &str, cwd: &str, modified: DateTime<Utc>) -> ParsedSession {
+fn parsed(session_id: &str, cwd: &str, modified: Timestamp) -> ParsedSession {
     ParsedSession {
         session_id: session_id.to_string(),
         cwd: Some(PathBuf::from(cwd)),
@@ -35,8 +36,8 @@ fn parsed(session_id: &str, cwd: &str, modified: DateTime<Utc>) -> ParsedSession
     }
 }
 
-fn long_ago() -> DateTime<Utc> {
-    Utc::now() - Duration::days(30)
+fn long_ago() -> Timestamp {
+    Timestamp::now() - day_span(30)
 }
 
 fn fingerprint(raw: &[&str]) -> String {
@@ -63,7 +64,7 @@ fn skip_settled(db: &Db, scope_policy: &str) -> bool {
     .unwrap()
 }
 
-fn enrich_ok(db: &Db, enriched_modified: DateTime<Utc>, scope_policy: &str) {
+fn enrich_ok(db: &Db, enriched_modified: Timestamp, scope_policy: &str) {
     db.set_enrichment(
         UUID_A,
         &EnrichSuccess {
@@ -78,7 +79,7 @@ fn enrich_ok(db: &Db, enriched_modified: DateTime<Utc>, scope_policy: &str) {
             tokens_out: 1,
             scope_policy,
         },
-        Utc::now(),
+        Timestamp::now(),
     )
     .unwrap();
 }
@@ -154,7 +155,11 @@ fn a_policy_change_does_not_re_offer_an_ok_row_but_freshness_still_does() {
 
     // Grown since it was enriched: freshness re-offers it, under any policy.
     db.upsert_session(
-        &parsed(UUID_A, "/home/saidler/repos/tatari-tv/x", modified + Duration::hours(1)),
+        &parsed(
+            UUID_A,
+            "/home/saidler/repos/tatari-tv/x",
+            modified + SignedDuration::from_hours(1),
+        ),
         "h",
     )
     .unwrap();

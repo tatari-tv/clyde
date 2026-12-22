@@ -5,6 +5,8 @@
 //! that lies about the data behind it.
 
 use super::*;
+use common::time::day_span;
+use jiff::civil::Date;
 
 /// A by-day series with the given (date, sessions, spend) shape.
 fn rows(series: &[(&str, usize, f64)]) -> Vec<DayRow> {
@@ -25,10 +27,10 @@ fn rows(series: &[(&str, usize, f64)]) -> Vec<DayRow> {
 fn long_series(days: usize) -> Vec<DayRow> {
     (0..days)
         .map(|i| {
-            let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap() + chrono::Duration::days(i as i64);
+            let date = Date::constant(2026, 1, 1) + day_span(i as i64);
             let spend = 1.0 + i as f64;
             DayRow {
-                date: date.format("%Y-%m-%d").to_string(),
+                date: date.strftime("%Y-%m-%d").to_string(),
                 sessions: i % 7,
                 spend_raw: spend,
                 spend: format_usd(spend),

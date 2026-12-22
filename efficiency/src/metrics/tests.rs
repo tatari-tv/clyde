@@ -398,8 +398,8 @@ fn cache_1h_write_fraction_healthy_vs_degraded() {
 /// timestamp. BITES: drop the `by_day` loop in `merge` and the second scope's day vanishes.
 #[test]
 fn by_day_merge_unions_buckets_and_add_entry_buckets_on_its_timestamp() {
-    let d1 = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
-    let d2 = NaiveDate::from_ymd_opt(2026, 4, 2).unwrap();
+    let d1 = Date::constant(2026, 4, 1);
+    let d2 = Date::constant(2026, 4, 2);
     let mut a = RawCounters::default();
     a.bucket_usage(d1, "m", &usage(10, 1, 0, 0, 0));
     let mut b = RawCounters::default();

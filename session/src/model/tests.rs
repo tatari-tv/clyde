@@ -18,7 +18,7 @@ fn titled(ai_title: Option<&str>, first_prompt: Option<&str>, command_name: Opti
         n_msgs: 0,
         created: None,
         activity_at: None,
-        modified: DateTime::from_timestamp(0, 0).unwrap(),
+        modified: Timestamp::UNIX_EPOCH,
         body: String::new(),
         jsonl_paths: Vec::new(),
     }

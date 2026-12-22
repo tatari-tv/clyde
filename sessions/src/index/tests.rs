@@ -3,6 +3,8 @@
 use super::*;
 use crate::Db;
 use common::repo::PathMap;
+use common::time::parse_rfc3339;
+use jiff::{SignedDuration, Timestamp};
 use session::SessionFile;
 use std::fs;
 use std::path::Path;
@@ -401,7 +403,7 @@ fn session_file(path: &Path, group_id: &str) -> SessionFile {
     }
 }
 
-fn indexed_row(modified: chrono::DateTime<Utc>, parse_version: Option<i64>, cwd: &str) -> IndexedRow {
+fn indexed_row(modified: Timestamp, parse_version: Option<i64>, cwd: &str) -> IndexedRow {
     IndexedRow {
         skip_key: crate::db::SkipKey {
             modified: Some(modified),
@@ -438,7 +440,7 @@ fn partition_unchanged_skips_only_rows_with_the_same_mtime_and_current_parse_ver
     );
     indexed.insert(
         "grown".to_string(),
-        indexed_row(mtime(2) - chrono::Duration::seconds(60), current, "/cwd/grown"),
+        indexed_row(mtime(2) - SignedDuration::from_secs(60), current, "/cwd/grown"),
     );
 
     let (fresh, unchanged) = partition_unchanged(parse::group_files(&files), &indexed);
@@ -465,9 +467,7 @@ fn partition_unchanged_reparses_a_session_whose_subagent_grew() {
         .write(true)
         .open(&subagent)
         .unwrap()
-        .set_modified(std::time::SystemTime::from(
-            parent_mtime + chrono::Duration::seconds(60),
-        ))
+        .set_modified(std::time::SystemTime::try_from(parent_mtime + SignedDuration::from_secs(60)).unwrap())
         .unwrap();
 
     let files = vec![
@@ -493,10 +493,8 @@ fn partition_unchanged_reparses_a_session_whose_subagent_grew() {
 // `destination_facts`: the chain's observation of a cwd, with no writes.
 // ---------------------------------------------------------------------------------------------
 
-fn dest_now() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-12-02T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
+fn dest_now() -> Timestamp {
+    parse_rfc3339("2026-12-02T00:00:00Z").unwrap()
 }
 
 /// Seed one session at `cwd` through a real reindex and return the db.
@@ -712,7 +710,7 @@ fn repo_chain_writes_skip_a_row_whose_cwd_moved() {
         repo: "tatari-tv/philo".to_string(),
         source: RepoSource::GitOrigin,
     };
-    db.record_probe(UUID_A, stale, &ProbeOutcome::NotARepo, Utc::now())
+    db.record_probe(UUID_A, stale, &ProbeOutcome::NotARepo, Timestamp::now())
         .unwrap();
     db.record_repo_host(UUID_A, stale, "github.com", "tatari-tv/philo")
         .unwrap();

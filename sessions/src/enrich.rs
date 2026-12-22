@@ -9,8 +9,8 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
 use eyre::{Context, Result, bail};
+use jiff::Timestamp;
 use log::{debug, info, warn};
 
 use common::repo::host::{DEFAULT_WORK_REMOTE_HOSTS, HostPolicy};
@@ -40,7 +40,7 @@ const CONSECUTIVE_FAILURE_LIMIT: usize = 3;
 /// How an enrichment pass is scoped and gated.
 pub struct EnrichOptions {
     /// Only sessions idle at/before this instant (dormancy). `None` = no dormancy filter.
-    pub dormant_before: Option<DateTime<Utc>>,
+    pub dormant_before: Option<Timestamp>,
     /// Re-enrich every eligible session (vocabulary refresh); overrides manual-tag preservation.
     pub all: bool,
     /// Enrich exactly this (already-resolved) session id, bypassing the eligibility predicate.
@@ -94,7 +94,7 @@ pub fn enrich<C: Completer>(db: &Db, completer: Option<&C>, opts: &EnrichOptions
     if !opts.dry_run && completer.is_none() {
         bail!("enrich: a Completer is required for a live (non-dry-run) pass");
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     // The policy every decision in this sweep is made under, rendered ONCE: the candidate predicate
     // compares against it and every writer records it (schema v14).
     let scope_policy = opts.scope_policy.fingerprint();

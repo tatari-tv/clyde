@@ -21,6 +21,7 @@ pub mod proc;
 pub mod repo;
 pub mod scan;
 pub mod since;
+pub use claude_pricing::time;
 pub mod tools;
 
 pub use atomic::write_atomic;

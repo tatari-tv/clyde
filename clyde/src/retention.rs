@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use common::time::day_span;
+use jiff::Timestamp;
 use log::debug;
 
 /// Days of slack between staging a session and Claude Code reaping it. The reindex timer fires
@@ -42,7 +43,7 @@ fn effective_in(managed: &Path, home: Option<&Path>, projects: &[PathBuf]) -> Re
 /// read (managed, user, the clones under `repo_roots`), capped at the 7d fallback, since an
 /// unread cataloged project may set a shorter window. A readable window that stages sooner than
 /// the fallback still wins, as in [`resolve`].
-pub fn catalog_unreadable_cutoff(home: Option<&Path>, repo_roots: &[PathBuf], now: DateTime<Utc>) -> DateTime<Utc> {
+pub fn catalog_unreadable_cutoff(home: Option<&Path>, repo_roots: &[PathBuf], now: Timestamp) -> Timestamp {
     catalog_unreadable_cutoff_in(&managed_dir(), home, repo_roots, now)
 }
 
@@ -50,8 +51,8 @@ fn catalog_unreadable_cutoff_in(
     managed: &Path,
     home: Option<&Path>,
     repo_roots: &[PathBuf],
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
+    now: Timestamp,
+) -> Timestamp {
     let readable = effective_in(managed, home, &settings_dirs(clone_dirs(repo_roots)));
     cutoff_after(readable.catalog_unreadable_stage_after_days(), now)
 }
@@ -115,14 +116,13 @@ pub fn settings_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     out.into_iter().collect()
 }
 
-/// `now` less `days`. A span too large for `chrono` is one Claude Code never reaps, so nothing is
+/// `now` less `window` days. A span out of `Timestamp`'s range is one Claude Code never reaps, so nothing is
 /// staged.
-fn cutoff_after(days: u64, now: DateTime<Utc>) -> DateTime<Utc> {
-    i64::try_from(days)
+fn cutoff_after(window: u64, now: Timestamp) -> Timestamp {
+    i64::try_from(window)
         .ok()
-        .and_then(chrono::Duration::try_days)
-        .and_then(|span| now.checked_sub_signed(span))
-        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+        .and_then(|n| now.checked_sub(day_span(n)).ok())
+        .unwrap_or(Timestamp::MIN)
 }
 
 /// The `cleanupPeriodDays` floor `doctor` recommends. Claude Code's default is 30.
@@ -328,7 +328,7 @@ impl Retention {
     }
 
     /// The dormancy cutoff for staging: a session idle since at or before this instant is staged.
-    pub fn stage_cutoff(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+    pub fn stage_cutoff(&self, now: Timestamp) -> Timestamp {
         cutoff_after(self.stage_after_days(), now)
     }
 }

@@ -5,7 +5,8 @@ use super::*;
 // environ block, so two modules each holding their own mutex would not serialize against each other
 // (see the rationale on `crate::ENV_LOCK`).
 use crate::ENV_LOCK;
-use chrono::TimeZone;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use std::io::Write;
 use tempfile::TempDir;
 
@@ -343,16 +344,16 @@ fn discovery_is_sorted_by_path() {
 // --- mtime lower-bound prefilter (harvested from cost/src/scanner/tests.rs) ---
 
 /// Build a SessionFile whose mtime falls on `date` (local noon, DST-safe), for prefilter tests.
-fn session_file_with_mtime_date(path: &str, date: NaiveDate) -> SessionFile {
-    let dt = chrono::Local
-        .from_local_datetime(&date.and_hms_opt(12, 0, 0).expect("valid time"))
-        .single()
+fn session_file_with_mtime_date(path: &str, date: Date) -> SessionFile {
+    let dt = date
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(TimeZone::system())
         .expect("unambiguous local time");
     SessionFile {
         path: PathBuf::from(path),
         group_id: "group".to_string(),
         kind: SessionFileKind::Parent,
-        mtime: dt.into(),
+        mtime: dt.timestamp().try_into().unwrap(),
         size: 1,
     }
 }
@@ -362,9 +363,9 @@ fn filter_keeps_file_touched_after_end() {
     // A file whose mtime is out of range on the high side (touched after `end`, e.g. a
     // still-growing session queried for an earlier day) must survive the prefilter, because it can
     // still hold an in-window entry. A `mtime <= end` upper bound would silently drop these.
-    let start = NaiveDate::from_ymd_opt(2026, 7, 1).expect("date");
-    let end = NaiveDate::from_ymd_opt(2026, 7, 1).expect("date");
-    let stale = session_file_with_mtime_date("after-end.jsonl", NaiveDate::from_ymd_opt(2026, 7, 5).expect("date"));
+    let start = Date::constant(2026, 7, 1);
+    let end = Date::constant(2026, 7, 1);
+    let stale = session_file_with_mtime_date("after-end.jsonl", Date::constant(2026, 7, 5));
     let files = vec![stale];
 
     let kept = filter_by_date_range(&files, start, end);
@@ -374,9 +375,9 @@ fn filter_keeps_file_touched_after_end() {
 
 #[test]
 fn filter_keeps_in_window_file() {
-    let start = NaiveDate::from_ymd_opt(2026, 7, 1).expect("date");
-    let end = NaiveDate::from_ymd_opt(2026, 7, 10).expect("date");
-    let f = session_file_with_mtime_date("in-window.jsonl", NaiveDate::from_ymd_opt(2026, 7, 5).expect("date"));
+    let start = Date::constant(2026, 7, 1);
+    let end = Date::constant(2026, 7, 10);
+    let f = session_file_with_mtime_date("in-window.jsonl", Date::constant(2026, 7, 5));
     let files = vec![f];
 
     let kept = filter_by_date_range(&files, start, end);
@@ -387,9 +388,9 @@ fn filter_keeps_in_window_file() {
 fn filter_drops_file_before_start() {
     // The lower bound is still a valid optimization: under the append-only invariant a file whose
     // mtime is before `start` has every entry before `start` and holds no in-window content.
-    let start = NaiveDate::from_ymd_opt(2026, 7, 1).expect("date");
-    let end = NaiveDate::from_ymd_opt(2026, 7, 10).expect("date");
-    let f = session_file_with_mtime_date("too-old.jsonl", NaiveDate::from_ymd_opt(2026, 6, 20).expect("date"));
+    let start = Date::constant(2026, 7, 1);
+    let end = Date::constant(2026, 7, 10);
+    let f = session_file_with_mtime_date("too-old.jsonl", Date::constant(2026, 6, 20));
     let files = vec![f];
 
     let kept = filter_by_date_range(&files, start, end);

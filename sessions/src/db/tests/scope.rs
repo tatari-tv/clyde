@@ -8,7 +8,8 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
+use common::time::day_span;
+use jiff::Timestamp;
 use session::ParsedSession;
 
 use crate::db::{Db, EfficiencyWrite, no_policy};
@@ -20,7 +21,7 @@ const UUID_B: &str = "8b21c34d-1e22-4f5a-b91c-1234567890ab";
 /// A candidate row: dormant by activity time so it clears the dormancy filter, with `cwd` under the
 /// caller's control (the classifier's first input).
 fn parsed(session_id: &str, cwd: &str) -> ParsedSession {
-    let long_ago = Utc::now() - Duration::days(30);
+    let long_ago = Timestamp::now() - day_span(30);
     ParsedSession {
         session_id: session_id.to_string(),
         cwd: Some(PathBuf::from(cwd)),
@@ -39,8 +40,8 @@ fn parsed(session_id: &str, cwd: &str) -> ParsedSession {
     }
 }
 
-fn cutoff() -> DateTime<Utc> {
-    Utc::now() - Duration::days(7)
+fn cutoff() -> Timestamp {
+    Timestamp::now() - day_span(7)
 }
 
 fn candidate_ids(db: &Db) -> Vec<String> {

@@ -9,6 +9,7 @@ pub mod feed;
 pub(crate) mod fetch;
 pub mod parse;
 pub mod pricing;
+pub mod time;
 
 pub use error::PricingError;
 pub use feed::{CURRENT_SCHEMA_VERSION, DEFAULT_FEED_URL, Pricing, Source, StaleFeedInfo};

@@ -13,7 +13,7 @@ path = "src/lib.rs"
 workspace = true
 
 [dependencies]
-chrono = { workspace = true }
+jiff = { workspace = true }
 claude-pricing = { path = "../pricing", features = ["fetch"] }
 comfy-table = "7.1"
 clap = { workspace = true, features = ["derive", "env"] }

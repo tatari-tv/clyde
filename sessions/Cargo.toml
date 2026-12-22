@@ -3,19 +3,20 @@ name = "sessions"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
 description = "clyde navigational layer: index, FTS5, search/ls/open over Claude sessions"
 
 [lints]
 workspace = true
 
 [dependencies]
-chrono = { version = "0.4.45", features = ["serde"] }
+jiff = { workspace = true }
 common = { path = "../common" }
 eyre = "0.6.12"
 gethostname = "1.1.0"
 log = "0.4.33"
 rmcp = { version = "3.5.1", features = ["server", "macros"] }
-rusqlite = { version = "0.40.1", features = ["bundled"] }
+rusqlite = { version = "0.41.0", features = ["bundled"] }
 schemars = "1.2.1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"

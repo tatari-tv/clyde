@@ -12,10 +12,10 @@ mod live;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use colored::Colorize;
 use common::repo::host::{HostPolicy, HostResolver};
 use eyre::{Context, Result, bail};
+use jiff::Timestamp;
 use report::fmt::short_id;
 use session::relocate::{Finished, Prepared, Relocation, Rewrite, finish, prepare, rewrite_transcript};
 use sessions::{Db, DestFacts, GateEvidence, RelocateRow, ScopeGate, SessionRecord};
@@ -150,7 +150,7 @@ fn preflight(db: &Db, cfg: &common::config::Config, rec: &SessionRecord, target:
     }
     check_transcripts_parse(&relocation)?;
 
-    let facts = sessions::destination_facts(db, id, target, cfg.repo_roots(), Utc::now())?;
+    let facts = sessions::destination_facts(db, id, target, cfg.repo_roots(), Timestamp::now())?;
     let scope_policy = session::ScopePolicy::new(cfg.repo_roots(), cfg.reposlugs_ptns());
     let work_remote_hosts = cfg.work_remote_hosts().to_vec();
     check_scope(

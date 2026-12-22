@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use chrono::{TimeZone, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -38,9 +39,19 @@ fn record(session_id: &str) -> SessionRecord {
         repo_source: None,
         model: None,
         n_msgs: 3182,
-        created: Some(Utc.with_ymd_and_hms(2026, 10, 22, 9, 30, 0).unwrap()),
+        created: Some(
+            Date::constant(2026, 10, 22)
+                .at(9, 30, 0, 0)
+                .to_zoned_datetime(TimeZone::UTC)
+                .unwrap()
+                .timestamp(),
+        ),
         activity_at: None,
-        modified: Utc.with_ymd_and_hms(2026, 10, 23, 17, 5, 0).unwrap(),
+        modified: Date::constant(2026, 10, 23)
+            .at(17, 5, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap()
+            .timestamp(),
         cost: None,
         host: "testhost".to_string(),
         archived: false,

@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
-use chrono::{Local, TimeZone};
 use common::EfficiencyConfig;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
 use super::*;
 use crate::collect::CollectedSession;
@@ -27,7 +28,10 @@ fn session_with(id: &str, cache_read_share: Option<f64>, input_tokens: u64, turn
     };
     CollectedSession {
         session_id: id.to_string(),
-        last_active: Local.with_ymd_and_hms(2026, 7, 20, 0, 0, 0).unwrap(),
+        last_active: Date::constant(2026, 7, 20)
+            .at(0, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::system())
+            .unwrap(),
         efficiency: SessionEfficiency {
             session_id: id.to_string(),
             aggregate,

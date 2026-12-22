@@ -1,17 +1,18 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use chrono::Utc;
+use common::time::TimestampExt;
+use jiff::Timestamp;
 
 // The canonical parser is tested exhaustively in `common::since`; these are smoke tests that the
 // re-export is wired and the sessions-default (UTC) bare-date convention holds.
 
 #[test]
 fn parse_since_relative_spans() {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let seven_d = parse_since("7d", DateTz::Utc).unwrap();
     let delta = now - seven_d;
-    assert!(delta.num_days() == 7 || delta.num_days() == 6, "≈7 days ago");
+    assert!(delta.as_hours() / 24 == 7 || delta.as_hours() / 24 == 6, "≈7 days ago");
     assert!(parse_since("24h", DateTz::Utc).unwrap() < now);
 }
 

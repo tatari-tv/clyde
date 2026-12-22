@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::{Db, reindex};
-use chrono::Duration;
+use common::time::{TimestampExt, day_span};
+use jiff::{SignedDuration, Timestamp};
 use std::fs;
 use std::path::Path;
 
@@ -33,11 +34,11 @@ fn stage_dormant_filters_by_cutoff_and_records_path() {
     // cutoff. A: last spoke 30 days ago (dormant). B: 1 hour ago (fresh).
     write(
         &proj_a.join(format!("{UUID_A}.jsonl")),
-        &session_line(&(Utc::now() - Duration::days(30)).to_rfc3339()),
+        &session_line(&(Timestamp::now() - day_span(30)).to_rfc3339()),
     );
     write(
         &proj_b.join(format!("{UUID_B}.jsonl")),
-        &session_line(&(Utc::now() - Duration::hours(1)).to_rfc3339()),
+        &session_line(&(Timestamp::now() - SignedDuration::from_hours(1)).to_rfc3339()),
     );
 
     let db = Db::open_memory().unwrap();
@@ -46,11 +47,11 @@ fn stage_dormant_filters_by_cutoff_and_records_path() {
     // Age A's file mtime too, so the row is dormant by BOTH clocks. B keeps a fresh mtime AND a fresh
     // activity time, so it is fresh either way: this test is about the cutoff filter, and the
     // mtime-vs-activity divergence has its own tests in `db/tests`.
-    set_old_mtime(&proj_a.join(format!("{UUID_A}.jsonl")), Duration::days(30));
+    set_old_mtime(&proj_a.join(format!("{UUID_A}.jsonl")), day_span(30));
     reindex(&db, &projects, &repo_roots).unwrap();
 
     // Cutoff = 7 days ago: only A (30d old) is dormant.
-    let cutoff = Utc::now() - Duration::days(7);
+    let cutoff = Timestamp::now() - day_span(7);
     let stats = stage_dormant(&db, Some(cutoff), &staged_root).unwrap();
     assert_eq!(stats.considered, 1, "only the dormant session considered");
     assert_eq!(stats.staged, 1);
@@ -116,8 +117,8 @@ fn staged_copy_survives_ttl_reap() {
     assert!(staged.join(format!("{UUID_A}.jsonl")).exists());
 }
 
-fn set_old_mtime(path: &Path, ago: Duration) {
-    let when = std::time::SystemTime::now() - ago.to_std().unwrap();
+fn set_old_mtime(path: &Path, ago: SignedDuration) {
+    let when = std::time::SystemTime::now() - ago.unsigned_abs();
     let f = fs::OpenOptions::new().write(true).open(path).unwrap();
     f.set_modified(when).unwrap();
 }

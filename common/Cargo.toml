@@ -3,6 +3,7 @@ name = "common"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
 description = "Shared clyde umbrella surface: common CLI globals passed from clyde to each tool"
 
 [lib]
@@ -20,7 +21,7 @@ workspace = true
 testkit = []
 
 [dependencies]
-chrono.workspace = true
+jiff = { workspace = true }
 claude-pricing = { version = "2.0.0", path = "../pricing" }
 dirs.workspace = true
 env_logger = { workspace = true }

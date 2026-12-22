@@ -5,8 +5,11 @@
 //! everywhere. The parser is a PURE function: it reads no config and no environment. The CLI
 //! layer resolves the [`DateTz`] (from `clyde.yml`) and passes it in; the parser only applies it.
 
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
-use eyre::{Result, bail};
+use crate::time::parse_rfc3339;
+use eyre::{Result, WrapErr, bail};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 
 /// Timezone interpretation for a bare `YYYY-MM-DD` date's midnight.
 ///
@@ -30,52 +33,49 @@ pub enum DateTz {
 /// - a bare `YYYY-MM-DD` date, whose midnight is interpreted per `tz`.
 ///
 /// Pure: no config or environment reads. The caller supplies `tz`.
-pub fn parse_since(s: &str, tz: DateTz) -> Result<DateTime<Utc>> {
+pub fn parse_since(s: &str, tz: DateTz) -> Result<Timestamp> {
     let s = s.trim();
     if let Some(dt) = parse_relative(s) {
         return Ok(dt);
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Ok(dt.with_timezone(&Utc));
+    if let Ok(dt) = parse_rfc3339(s) {
+        return Ok(dt);
     }
-    if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+    if let Ok(date) = Date::strptime("%Y-%m-%d", s) {
         return bare_date_midnight(date, tz, s);
     }
     bail!("could not parse since '{s}': expected a span (e.g. 7d), RFC 3339, or YYYY-MM-DD");
 }
 
 /// Resolve a bare date's midnight to a UTC instant under the chosen `tz`.
-fn bare_date_midnight(date: NaiveDate, tz: DateTz, original: &str) -> Result<DateTime<Utc>> {
-    let naive = NaiveDateTime::new(date, NaiveTime::MIN);
-    match tz {
-        DateTz::Utc => Ok(DateTime::from_naive_utc_and_offset(naive, Utc)),
-        DateTz::Local => {
-            let local = Local
-                .from_local_datetime(&naive)
-                .single()
-                .or_else(|| Local.from_local_datetime(&naive).earliest())
-                .ok_or_else(|| eyre::eyre!("date {original} does not resolve to a local instant"))?;
-            Ok(local.with_timezone(&Utc))
-        }
-    }
+fn bare_date_midnight(date: Date, tz: DateTz, original: &str) -> Result<Timestamp> {
+    let zone = match tz {
+        DateTz::Utc => TimeZone::UTC,
+        DateTz::Local => TimeZone::system(),
+    };
+    let midnight = date
+        .to_zoned_datetime(zone)
+        .wrap_err_with(|| format!("date {original} does not resolve to an instant"))?;
+    Ok(midnight.timestamp())
 }
 
 /// Parse a relative span like `7d` into "that long ago from now", or `None` if `s` is not a span.
-fn parse_relative(s: &str) -> Option<DateTime<Utc>> {
+fn parse_relative(s: &str) -> Option<Timestamp> {
     let (num, unit) = s.split_at(s.char_indices().take_while(|(_, c)| c.is_ascii_digit()).count());
     if num.is_empty() {
         return None;
     }
     let n: i64 = num.parse().ok()?;
-    let span = match unit {
-        "s" => Duration::try_seconds(n),
-        "m" => Duration::try_minutes(n),
-        "h" => Duration::try_hours(n),
-        "d" => Duration::try_days(n),
-        "w" => Duration::try_weeks(n),
+    let unit_secs = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        "w" => 604_800,
         _ => return None,
-    }?;
-    Some(Utc::now() - span)
+    };
+    let span = SignedDuration::from_secs(n.checked_mul(unit_secs)?);
+    Timestamp::now().checked_sub(span).ok()
 }
 
 #[cfg(test)]

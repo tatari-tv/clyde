@@ -13,7 +13,7 @@ const ME: &str = "jordan.rivera@northwind-media.example";
 /// tell a working filter from no filter at all.
 const SOMEONE_ELSE: &str = "other.person@northwind-media.example";
 
-fn ts(s: &str) -> DateTime<Utc> {
+fn ts(s: &str) -> Timestamp {
     s.parse().unwrap()
 }
 

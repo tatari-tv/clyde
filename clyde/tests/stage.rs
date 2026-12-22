@@ -10,7 +10,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 
-use chrono::{Duration, Utc};
+use common::time::{TimestampExt, day_span};
+use jiff::Timestamp;
 use tempfile::TempDir;
 
 const SID: &str = "abcd1111-7a3b-4a9c-93b1-6e2a90d1f042";
@@ -57,7 +58,7 @@ impl Fixture {
     fn seed_in(&self, rel: &str, idle_days: i64) {
         let cwd = self.root().join(rel);
         fs::create_dir_all(&cwd).unwrap();
-        let at = (Utc::now() - Duration::days(idle_days)).to_rfc3339();
+        let at = (Timestamp::now() - day_span(idle_days)).to_rfc3339();
         let project = self
             .root()
             .join(".claude/projects")

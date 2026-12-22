@@ -3,13 +3,14 @@ name = "session"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
 description = "Shared core for clyde: locate and parse Claude Code session JSONL transcripts"
 
 [lints]
 workspace = true
 
 [dependencies]
-chrono = "0.4.45"
+jiff = { workspace = true }
 common = { path = "../common" }
 dirs = "6.0.0"
 eyre = "0.6.12"

@@ -11,7 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use common::time::TimestampExt;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use log::{debug, trace, warn};
 use serde::{Deserialize, Serialize};
 
@@ -191,18 +193,18 @@ fn resolve_slash_candidates(
 /// back to as `begin` when no record carries a timestamp). The epoch only for a hand-built file set
 /// carrying neither, which real extraction cannot produce: `extract` fails when it cannot read a
 /// file's mtime.
-fn begin_day(session_id: &str, files: &[FileEfficiency]) -> NaiveDate {
+fn begin_day(session_id: &str, files: &[FileEfficiency]) -> Date {
     let earliest = files.iter().filter_map(|f| f.earliest).min();
     let latest_mtime = files.iter().filter_map(|f| f.mtime).max();
     match earliest.or(latest_mtime) {
-        Some(at) => at.date_naive(),
+        Some(at) => at.utc_date(),
         None => {
             if files.iter().any(|f| !f.undated.is_empty()) {
                 warn!(
                     "fold: session_id={session_id} has undated turns and no timestamp or mtime; bucketing them on the epoch"
                 );
             }
-            DateTime::<Utc>::UNIX_EPOCH.date_naive()
+            Timestamp::UNIX_EPOCH.utc_date()
         }
     }
 }

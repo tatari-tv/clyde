@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use common::time::parse_rfc3339;
+use jiff::Timestamp;
 use serde_json::json;
 use session::ParsedSession;
 
@@ -16,8 +17,8 @@ const UUID_C: &str = "7c19b25e-0d11-4e4b-a82d-2345678901bc";
 const UUID_DEAD_1: &str = "deadbeef-1111-4111-8111-111111111111";
 const UUID_DEAD_2: &str = "deadbeef-2222-4222-8222-222222222222";
 
-fn dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+fn dt(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap()
 }
 
 /// A minimal parsed session. `repo` seeds the cwd (so the `repo` filter can match) and `body`
@@ -209,7 +210,7 @@ async fn sessions_search_reports_unenriched_gap_counts() {
             tokens_out: 50,
             scope_policy: &no_policy(),
         },
-        Utc::now(),
+        Timestamp::now(),
     )
     .unwrap();
 

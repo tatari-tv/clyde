@@ -9,7 +9,7 @@ use tempfile::TempDir;
 const SID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 const SID_B: &str = "8b21c34d-1e22-4f5a-b91c-1234567890ab";
 
-fn ts(s: &str) -> DateTime<Utc> {
+fn ts(s: &str) -> Timestamp {
     s.parse().unwrap()
 }
 
@@ -1204,8 +1204,8 @@ fn by_day_weights_cost_each_day_at_the_sessions_tier() {
     .unwrap();
     let entry = &report.sessions[SID_A];
     let by_day = entry.by_day.as_ref().unwrap();
-    let a = by_day[&"2026-04-10".parse::<NaiveDate>().unwrap()]["claude-sonnet-4-5"].spend_cents;
-    let b = by_day[&"2026-04-11".parse::<NaiveDate>().unwrap()]["claude-sonnet-4-5"].spend_cents;
+    let a = by_day[&"2026-04-10".parse::<Date>().unwrap()]["claude-sonnet-4-5"].spend_cents;
+    let b = by_day[&"2026-04-11".parse::<Date>().unwrap()]["claude-sonnet-4-5"].spend_cents;
     assert_eq!(a + b, to_cents(entry.spend_usd.unwrap()));
     // One tier for both days means the split is exactly the 5:1 token ratio, to the cent.
     assert!(
@@ -1278,7 +1278,7 @@ fn by_day_no_rollup_residual_plus_subagents_equals_the_rollup() {
     assert_eq!(exploded.sessions.len(), 2);
 
     let tokens = |entries: Vec<&SessionEntry>| {
-        let mut out: BTreeMap<NaiveDate, u64> = BTreeMap::new();
+        let mut out: BTreeMap<Date, u64> = BTreeMap::new();
         for e in entries {
             for (day, by_model) in e.by_day.as_ref().unwrap() {
                 *out.entry(*day).or_default() += by_model.values().map(DayModel::total).sum::<u64>();

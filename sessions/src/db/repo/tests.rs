@@ -1,16 +1,17 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use chrono::DateTime;
 use common::repo::RepoSource;
+use common::time::parse_rfc3339;
+use jiff::Timestamp;
 use session::ParsedSession;
 use std::path::{Path, PathBuf};
 
 const UUID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 const UUID_B: &str = "8b21c34d-1e22-4f5a-b91c-1234567890ab";
 
-fn dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+fn dt(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap()
 }
 
 fn parsed(session_id: &str) -> ParsedSession {

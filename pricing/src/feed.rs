@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,7 @@ const LIBRARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Source {
     Embedded,
     UserOverride(PathBuf),
-    Fetched { url: String, fetched_at: DateTime<Utc> },
+    Fetched { url: String, fetched_at: Timestamp },
 }
 
 /// Public read-out of a stale-feed rejection: the published feed's `data_version`

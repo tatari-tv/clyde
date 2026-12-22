@@ -14,8 +14,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
+use common::time::{day_span, parse_rfc3339};
 use eyre::{Result, bail};
+use jiff::Timestamp;
 use session::ParsedSession;
 
 use sessions::{
@@ -155,8 +156,8 @@ fn enrich_status_contract_values_all_deserialize() {
     }
 }
 
-fn dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+fn dt(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap()
 }
 
 /// A deterministic completer that never touches the network. `fail` drives the failure path; the
@@ -306,7 +307,7 @@ fn export_emits_only_the_frozen_enrich_status_vocabulary() {
 
     let ctx = ExportContext {
         now: dt("2026-07-01T00:00:00Z"),
-        dormant_after: chrono::Duration::days(7),
+        dormant_after: day_span(7),
         host: "host-01".to_string(),
         scope_policy: session::ScopePolicy::new(&[PathBuf::from("/home/alice/repos")], &tatari_wide_ptns()),
         work_remote_hosts: vec!["github.com".to_string()],

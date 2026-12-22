@@ -11,8 +11,9 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use common::time::{TimestampExt, parse_rfc3339};
 use eyre::{Context, Result};
+use jiff::Timestamp;
 use log::{debug, trace, warn};
 use rusqlite::{Connection, OptionalExtension, params};
 use session::ParsedSession;
@@ -259,7 +260,7 @@ pub struct EnrichSuccess<'a> {
     pub tags: Option<&'a [String]>,
     pub scope: &'a str,
     /// The session `modified` mtime this enrichment ran against (grown-since detection).
-    pub enriched_modified: DateTime<Utc>,
+    pub enriched_modified: Timestamp,
     pub enrich_model: &'a str,
     pub prompt_version: i64,
     pub redaction_count: usize,
@@ -654,7 +655,7 @@ impl Db {
     /// copies a dormant transcript to durable storage before Claude Code's 30-day TTL reaps it. A
     /// wholesale mtime reset made every session look fresh here, so the sweep found no work and the
     /// sessions it would have saved became permanently unpriceable.
-    pub fn staging_candidates(&self, dormant_before: Option<DateTime<Utc>>) -> Result<Vec<SessionRecord>> {
+    pub fn staging_candidates(&self, dormant_before: Option<Timestamp>) -> Result<Vec<SessionRecord>> {
         debug!("Db::staging_candidates: dormant_before={:?}", dormant_before);
         let filters = Filters {
             since: None,
@@ -1245,12 +1246,12 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         model: row.get(10)?,
         n_msgs: row.get(11)?,
         created: created.as_deref().and_then(parse_dt),
-        // The write path stores `modified` as `to_rfc3339()` of a `DateTime<Utc>` (canonical UTC,
+        // The write path stores `modified` as `to_rfc3339()` of a `Timestamp` (canonical UTC,
         // `+00:00`, fixed-width). This means lexicographic `TEXT DESC` is chronologically `DESC` -
         // the SQL `ORDER BY s.modified DESC` is sound without a cast. Fail-closed: an unparseable
         // timestamp falls back to the earliest possible instant so the corrupt row sinks under
         // `modified DESC` ordering rather than floating to the top.
-        modified: parse_dt(&modified).unwrap_or(DateTime::<Utc>::MIN_UTC),
+        modified: parse_dt(&modified).unwrap_or(Timestamp::MIN),
         // Stays `None` on an unparseable value rather than falling back to MIN_UTC: `dormancy_at()`
         // then uses `modified`, i.e. exactly today's behavior, instead of declaring the session
         // dormant since the dawn of time and sweeping it on the strength of a corrupt column.
@@ -1262,9 +1263,9 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     })
 }
 
-fn parse_dt(s: &str) -> Option<DateTime<Utc>> {
-    match DateTime::parse_from_rfc3339(s) {
-        Ok(d) => Some(d.with_timezone(&Utc)),
+fn parse_dt(s: &str) -> Option<Timestamp> {
+    match parse_rfc3339(s) {
+        Ok(d) => Some(d),
         Err(e) => {
             warn!("db: unparseable timestamp {s:?}: {e}");
             None

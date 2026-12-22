@@ -1,23 +1,22 @@
 #![allow(clippy::unwrap_used)]
 
-use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
+use common::time::day_span;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
 use super::*;
 use crate::collect::CollectedSession;
 use crate::fold::SessionEfficiency;
 use crate::metrics::RawCounters;
 
-fn session(id: &str, date: NaiveDate, input_tokens: u64) -> CollectedSession {
+fn session(id: &str, date: Date, input_tokens: u64) -> CollectedSession {
     let raw = RawCounters {
         input_tokens,
         turns: 1,
         ..RawCounters::default()
     };
     let aggregate = finalize(raw);
-    let last_active = Local
-        .from_local_datetime(&date.and_hms_opt(12, 0, 0).unwrap())
-        .single()
-        .unwrap();
+    let last_active = date.at(12, 0, 0, 0).to_zoned_datetime(TimeZone::system()).unwrap();
     CollectedSession {
         session_id: id.to_string(),
         last_active,
@@ -33,7 +32,7 @@ fn session(id: &str, date: NaiveDate, input_tokens: u64) -> CollectedSession {
 
 #[test]
 fn daily_sums_per_session_components_into_one_bucket() {
-    let d = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
+    let d = Date::constant(2026, 7, 20);
     let sessions = vec![session("a", d, 100), session("b", d, 50)];
     let periods = daily(&sessions, d, d);
     assert_eq!(periods.len(), 1);
@@ -45,8 +44,8 @@ fn daily_sums_per_session_components_into_one_bucket() {
 
 #[test]
 fn daily_excludes_sessions_outside_the_window() {
-    let d1 = NaiveDate::from_ymd_opt(2026, 7, 19).unwrap();
-    let d2 = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
+    let d1 = Date::constant(2026, 7, 19);
+    let d2 = Date::constant(2026, 7, 20);
     let sessions = vec![session("a", d1, 100), session("b", d2, 50)];
     let periods = daily(&sessions, d2, d2);
     assert_eq!(periods.len(), 1);
@@ -56,8 +55,8 @@ fn daily_excludes_sessions_outside_the_window() {
 
 #[test]
 fn daily_orders_newest_period_first() {
-    let d1 = NaiveDate::from_ymd_opt(2026, 7, 18).unwrap();
-    let d2 = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
+    let d1 = Date::constant(2026, 7, 18);
+    let d2 = Date::constant(2026, 7, 20);
     let sessions = vec![session("a", d1, 1), session("b", d2, 2)];
     let periods = daily(&sessions, d1, d2);
     assert_eq!(periods.len(), 2);
@@ -68,10 +67,10 @@ fn daily_orders_newest_period_first() {
 #[test]
 fn weekly_buckets_sunday_to_saturday_and_sums_components() {
     // Derive this week's Sunday/Monday dynamically -- no hardcoded weekday assumption.
-    let anchor = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
-    let days_since_sunday = i64::from(anchor.weekday().num_days_from_sunday());
-    let sunday = anchor - Duration::days(days_since_sunday);
-    let monday = sunday + Duration::days(1);
+    let anchor = Date::constant(2026, 7, 20);
+    let days_since_sunday = i64::from(anchor.weekday().to_sunday_zero_offset());
+    let sunday = anchor - day_span(days_since_sunday);
+    let monday = sunday + day_span(1);
 
     let sessions = vec![session("a", sunday, 10), session("b", monday, 20)];
     let periods = weekly(&sessions, sunday, monday);
@@ -83,10 +82,10 @@ fn weekly_buckets_sunday_to_saturday_and_sums_components() {
 
 #[test]
 fn weekly_separates_sessions_in_different_weeks() {
-    let anchor = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
-    let days_since_sunday = i64::from(anchor.weekday().num_days_from_sunday());
-    let this_sunday = anchor - Duration::days(days_since_sunday);
-    let last_saturday = this_sunday - Duration::days(1);
+    let anchor = Date::constant(2026, 7, 20);
+    let days_since_sunday = i64::from(anchor.weekday().to_sunday_zero_offset());
+    let this_sunday = anchor - day_span(days_since_sunday);
+    let last_saturday = this_sunday - day_span(1);
 
     let sessions = vec![session("a", last_saturday, 5), session("b", this_sunday, 7)];
     let periods = weekly(&sessions, last_saturday, this_sunday);

@@ -62,7 +62,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Utc};
+use crate::time::{TimestampExt, parse_rfc3339};
+use jiff::Timestamp;
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 
@@ -305,7 +306,7 @@ fn write_stale_marker(cfg: &FetchConfig, info: &StaleFeedInfo) {
         fetched: info.fetched.clone(),
         embedded: info.embedded.clone(),
         url: info.url.clone(),
-        at: Utc::now().to_rfc3339(),
+        at: Timestamp::now().to_rfc3339(),
     };
     match serde_json::to_vec_pretty(&marker) {
         Ok(bytes) => {
@@ -396,9 +397,10 @@ fn load_from_cache(path: &Path, url: &str) -> Result<Pricing, PricingError> {
         .and_then(|m| m.modified())
         .ok()
         .and_then(|st| {
-            chrono::DateTime::<Utc>::from_timestamp(st.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs() as i64, 0)
+            let secs = st.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+            Timestamp::from_second(i64::try_from(secs).ok()?).ok()
         })
-        .unwrap_or_else(Utc::now);
+        .unwrap_or_else(Timestamp::now);
     Pricing::from_bytes(
         &bytes,
         path.display().to_string(),
@@ -442,7 +444,7 @@ fn fetch_and_cache(cfg: &FetchConfig) -> Result<Pricing, PricingError> {
     // Pricing::from_bytes. Caching either would poison the cache (and, worse,
     // overwrite a still-valid older cache). Only persist genuinely fetched,
     // compatible bytes.
-    let fetched_at = Utc::now();
+    let fetched_at = Timestamp::now();
     let pricing = Pricing::from_bytes(
         &bytes,
         cfg.url.clone(),
@@ -608,10 +610,10 @@ fn load_cache_candidate(cache: &Path, url: &str, warn_on_loss: bool) -> CacheCan
 /// The check round-trips: a string is canonical iff it is byte-identical to the
 /// canonical rendering of its own parsed value. That single equality rejects
 /// every non-fixed-width variant at once (in particular fractional seconds,
-/// which `DateTime::parse_from_rfc3339` otherwise accepts).
+/// which `parse_rfc3339` otherwise accepts).
 fn is_canonical_utc(s: &str) -> bool {
-    match DateTime::parse_from_rfc3339(s) {
-        Ok(dt) => dt.with_timezone(&Utc).format("%Y-%m-%dT%H:%M:%SZ").to_string() == s,
+    match parse_rfc3339(s) {
+        Ok(dt) => dt.strftime("%Y-%m-%dT%H:%M:%SZ").to_string() == s,
         Err(_) => false,
     }
 }

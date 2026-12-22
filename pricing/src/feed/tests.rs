@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use jiff::Timestamp;
 
 const V1_FEED: &str = r#"{
     "schema_version": 1,
@@ -174,7 +175,7 @@ fn semver_strips_prerelease() {
 #[test]
 fn from_bytes_records_source() {
     let url = "https://example.test/pricing.json".to_string();
-    let fetched_at = chrono::Utc::now();
+    let fetched_at = Timestamp::now();
     let p = Pricing::from_bytes(
         V1_FEED.as_bytes(),
         url.clone(),

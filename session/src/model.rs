@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Whether a discovered JSONL is a top-level parent session or a subagent transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +79,7 @@ pub struct ParsedSession {
     /// Count of user + assistant messages across parent and subagents.
     pub n_msgs: usize,
     /// Earliest message timestamp in the transcript.
-    pub created: Option<DateTime<Utc>>,
+    pub created: Option<Timestamp>,
     /// LATEST message timestamp in the transcript: real activity time, the mirror of [`Self::created`].
     /// `None` when no record in the transcript carried a parseable `timestamp`, which is legitimate
     /// and NOT the same as "not yet computed" (that distinction is what `parse_version` records).
@@ -88,9 +88,9 @@ pub struct ParsedSession {
     /// sync, a restore, or a `cp -r` resets wholesale; this is what the session actually did and when.
     /// Dormancy measures from this (see `sessions::SessionRecord::dormancy_at`); report windowing,
     /// `--since`, `sort=recency` and export all keep reading `modified` unchanged.
-    pub activity_at: Option<DateTime<Utc>>,
+    pub activity_at: Option<Timestamp>,
     /// Parent transcript file mtime -- the incremental-reindex skip key.
-    pub modified: DateTime<Utc>,
+    pub modified: Timestamp,
     /// Concatenated user + assistant text, for the body-FTS content-recall index.
     pub body: String,
     /// All transcript files (parent first, then subagents), for `open`/staging.

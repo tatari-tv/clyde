@@ -1,6 +1,6 @@
-use chrono::Local;
 use eyre::{Context, Result, eyre};
 use include_dir::{Dir, include_dir};
+use jiff::ZonedDateTime;
 use log::info;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -49,7 +49,7 @@ fn install_to(name: &str, dest_dir: &Path) -> Result<()> {
 
     // Back up existing file
     if target.exists() {
-        let timestamp = Local::now().format("%Y%m%d-%H%M%S");
+        let timestamp = ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
         let backup = dest_dir.join(format!("statusline.sh.{}.bak", timestamp));
         fs::rename(&target, &backup)
             .with_context(|| format!("Failed to back up {} to {}", target.display(), backup.display()))?;

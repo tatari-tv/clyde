@@ -17,9 +17,9 @@ use crate::config::{MergeConfig, Output};
 use crate::outcome;
 use crate::report::{ModelTokens, Report, SCHEMA_VERSION, SessionEntry, Totals, WINDOW_NOTE, session_cents_total};
 use crate::{OutputDest, RunResult};
-use chrono::{DateTime, Utc};
 use efficiency::{RawCounters, finalize};
 use eyre::{Context, Result};
+use jiff::Timestamp;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
@@ -167,8 +167,8 @@ pub(crate) fn merge_reports(reports: Vec<Report>) -> std::result::Result<Report,
 
     let mut sessions: BTreeMap<String, SessionEntry> = BTreeMap::new();
     let mut hosts: BTreeSet<String> = BTreeSet::new();
-    let mut since: Option<DateTime<Utc>> = None;
-    let mut until: Option<DateTime<Utc>> = None;
+    let mut since: Option<Timestamp> = None;
+    let mut until: Option<Timestamp> = None;
     let mut extra_notes: Vec<String> = Vec::new();
     let mut seen_notes: BTreeSet<String> = BTreeSet::new();
 
@@ -214,12 +214,12 @@ pub(crate) fn merge_reports(reports: Vec<Report>) -> std::result::Result<Report,
 
     // since/until are always Some here: read_reports guarantees >= 1 input and the loop above sets
     // both on the first iteration.
-    let since = since.unwrap_or_else(Utc::now);
-    let until = until.unwrap_or_else(Utc::now);
+    let since = since.unwrap_or_else(Timestamp::now);
+    let until = until.unwrap_or_else(Timestamp::now);
 
     Ok(Report {
         schema_version: SCHEMA_VERSION,
-        generated: Utc::now(),
+        generated: Timestamp::now(),
         host,
         since,
         until,

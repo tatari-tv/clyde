@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use chrono::Local;
+use jiff::ZonedDateTime;
 
 use super::*;
 use crate::collect::CollectedSession;
@@ -141,13 +141,13 @@ fn worst_json_preserves_ranked_order_without_duplicated_share() {
     let sessions = vec![
         CollectedSession {
             session_id: "worst".to_string(),
-            last_active: Local::now(),
+            last_active: ZonedDateTime::now(),
             efficiency: session_with(Some(0.0)),
             outcomes: crate::outcome::Outcomes::default(),
         },
         CollectedSession {
             session_id: "healthy".to_string(),
-            last_active: Local::now(),
+            last_active: ZonedDateTime::now(),
             efficiency: session_with(Some(0.9)),
             outcomes: crate::outcome::Outcomes::default(),
         },

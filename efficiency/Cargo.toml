@@ -3,6 +3,7 @@ name = "efficiency"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
 description = "Session efficiency & behavior signals mined from Claude Code JSONL session logs"
 
 [lib]
@@ -13,7 +14,7 @@ path = "src/lib.rs"
 workspace = true
 
 [dependencies]
-chrono = { workspace = true, features = ["serde"] }
+jiff = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 claude-pricing = { version = "2.0.0", path = "../pricing" }
 common = { path = "../common" }

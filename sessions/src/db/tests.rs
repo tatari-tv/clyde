@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use common::time::parse_rfc3339;
+use jiff::{SignedDuration, Timestamp};
 use std::path::PathBuf;
 
 const UUID_A: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
@@ -9,8 +11,8 @@ const UUID_C: &str = "7c19b25e-0d11-4e4b-a82d-2345678901bc";
 const UUID_D: &str = "6d18a16f-0c00-4d3a-970c-3456789012cd";
 const UUID_E: &str = "5e17915e-0b99-4c29-861b-4567890123de";
 
-fn dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+fn dt(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap()
 }
 
 fn parsed(session_id: &str, transcript: &str) -> ParsedSession {
@@ -305,9 +307,9 @@ fn pragmas_are_applied() {
 #[test]
 fn map_record_corrupt_timestamp_sinks() {
     // A row whose `modified` column contains a garbage/unparseable value must resolve to
-    // `DateTime::<Utc>::MIN_UTC` - the earliest possible instant - so that it sinks to the
+    // `Timestamp::MIN` - the earliest possible instant - so that it sinks to the
     // bottom of any `modified DESC` sort rather than floating to the top. The fail-closed
-    // fallback in `map_record` replaces the old `unwrap_or_else(Utc::now)` which would cause
+    // fallback in `map_record` replaces the old `unwrap_or_else(Timestamp::now)` which would cause
     // corrupt rows to appear as if they were just modified (floating to the top).
     let db = Db::open_memory().unwrap();
 
@@ -344,16 +346,16 @@ fn map_record_corrupt_timestamp_sinks() {
         .find(|r| r.session_id == UUID_C)
         .expect("UUID_C must be present");
 
-    // The fail-closed fallback maps an unparseable timestamp to MIN_UTC, not Utc::now().
+    // The fail-closed fallback maps an unparseable timestamp to MIN_UTC, not Timestamp::now().
     // This ensures corrupt rows sink rather than float in any subsequent date-ordered sort.
     assert_eq!(
         corrupt.modified,
-        DateTime::<Utc>::MIN_UTC,
+        Timestamp::MIN,
         "corrupt modified maps to MIN_UTC sentinel (fail-closed)"
     );
 
     // MIN_UTC is strictly less than any real session timestamp, so a sort by modified DESC
-    // would place this row last - not first as Utc::now() would have caused.
+    // would place this row last - not first as Timestamp::now() would have caused.
     assert!(
         corrupt.modified < dt("2026-06-20T10:00:00Z"),
         "corrupt row's modified is earlier than any valid session - it would sink, not float"
@@ -752,7 +754,7 @@ fn search_response_cap_drops_trailing_hits_and_flags_truncated() {
         s.first_prompt = Some(fat.clone());
         s.body = "needle in the body".into();
         // Strictly increasing mtime: higher i == more recent, so Recency order is deterministic.
-        s.modified = base + chrono::Duration::seconds(i as i64);
+        s.modified = base + SignedDuration::from_secs(i as i64);
         db.upsert_session(&s, "desk").unwrap();
     }
 
@@ -815,7 +817,7 @@ fn search_clamps_limit_to_max_bounding_the_rerank_pool() {
         s.ai_title = Some("t".into());
         s.first_prompt = Some("p".into());
         s.body = "needle".into();
-        s.modified = base + chrono::Duration::seconds(i as i64);
+        s.modified = base + SignedDuration::from_secs(i as i64);
         db.upsert_session(&s, "desk").unwrap();
     }
 
@@ -846,7 +848,7 @@ fn cap_search_response_keeps_unenriched_in_results_in_sync() {
         s.ai_title = Some("unrelated".into());
         s.first_prompt = Some(fat.clone());
         s.body = "needle in the body".into();
-        s.modified = base + chrono::Duration::seconds(i as i64);
+        s.modified = base + SignedDuration::from_secs(i as i64);
         db.upsert_session(&s, "desk").unwrap();
     }
 

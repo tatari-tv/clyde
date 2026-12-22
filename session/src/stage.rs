@@ -8,8 +8,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use eyre::{Context, Result};
+use jiff::Timestamp;
 use log::{debug, trace, warn};
 
 /// Result of staging one session.
@@ -122,11 +122,11 @@ fn copy_if_newer(src: &Path, dst: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn mtime(path: &Path) -> Option<DateTime<Utc>> {
+fn mtime(path: &Path) -> Option<Timestamp> {
     fs::metadata(path)
         .and_then(|m| m.modified())
-        .map(DateTime::<Utc>::from)
         .ok()
+        .and_then(|t| Timestamp::try_from(t).ok())
 }
 
 #[cfg(test)]

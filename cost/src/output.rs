@@ -1,11 +1,12 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::Serialize;
 
 use crate::table;
 
 #[derive(Debug, Clone)]
 pub struct DaySummary {
-    pub date: NaiveDate,
+    pub date: Date,
     pub cost: f64,
     pub sessions: usize,
 }
@@ -15,7 +16,7 @@ pub struct SessionSummary {
     pub session_id: String,
     pub cost: f64,
     pub entries: usize,
-    pub last_active: DateTime<Utc>,
+    pub last_active: Timestamp,
 }
 
 #[derive(Serialize)]
@@ -222,7 +223,7 @@ mod tests {
     #[test]
     fn test_format_today_text() {
         let summary = DaySummary {
-            date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+            date: Date::constant(2026, 3, 10),
             cost: 14.234,
             sessions: 3,
         };
@@ -232,7 +233,7 @@ mod tests {
     #[test]
     fn test_format_today_text_singular() {
         let summary = DaySummary {
-            date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+            date: Date::constant(2026, 3, 10),
             cost: 7.40,
             sessions: 1,
         };
@@ -242,7 +243,7 @@ mod tests {
     #[test]
     fn test_format_today_json() {
         let summary = DaySummary {
-            date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+            date: Date::constant(2026, 3, 10),
             cost: 14.236,
             sessions: 3,
         };
@@ -254,7 +255,7 @@ mod tests {
     #[test]
     fn test_format_yesterday_text() {
         let summary = DaySummary {
-            date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+            date: Date::constant(2026, 3, 10),
             cost: 22.175,
             sessions: 5,
         };
@@ -264,7 +265,7 @@ mod tests {
     #[test]
     fn test_format_yesterday_text_singular() {
         let summary = DaySummary {
-            date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+            date: Date::constant(2026, 3, 10),
             cost: 3.00,
             sessions: 1,
         };
@@ -274,7 +275,7 @@ mod tests {
     #[test]
     fn test_format_yesterday_json() {
         let summary = DaySummary {
-            date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+            date: Date::constant(2026, 3, 10),
             cost: 22.176,
             sessions: 5,
         };
@@ -287,12 +288,12 @@ mod tests {
     fn test_format_daily_text() {
         let days = vec![
             DaySummary {
-                date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+                date: Date::constant(2026, 3, 10),
                 cost: 14.23,
                 sessions: 3,
             },
             DaySummary {
-                date: NaiveDate::from_ymd_opt(2026, 3, 9).expect("valid date"),
+                date: Date::constant(2026, 3, 9),
                 cost: 22.17,
                 sessions: 5,
             },
@@ -360,7 +361,7 @@ mod tests {
         // The one multi-word field in cost's JSON output: it must serialize kebab-case
         // (`effective-periods`), NOT snake_case, to match every other clyde JSON surface.
         let days = vec![DaySummary {
-            date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+            date: Date::constant(2026, 3, 10),
             cost: 10.0,
             sessions: 2,
         }];

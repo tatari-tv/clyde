@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use common::time::parse_rfc3339;
+use jiff::civil::Date;
 use std::path::Path;
 
 use super::*;
@@ -294,8 +296,8 @@ fn by_day_places_a_timestamp_less_turn_on_the_session_begin_day() {
     )
     .unwrap();
     let session = fold("s", &[ex(parent.to_str().unwrap()), ex(sub.to_str().unwrap())]);
-    let begin = chrono::NaiveDate::from_ymd_opt(2026, 4, 2).unwrap();
-    let next = chrono::NaiveDate::from_ymd_opt(2026, 4, 3).unwrap();
+    let begin = Date::constant(2026, 4, 2);
+    let next = Date::constant(2026, 4, 3);
     let agg = &session.aggregate.raw;
     assert_eq!(agg.by_day.keys().copied().collect::<Vec<_>>(), vec![begin, next]);
     assert_eq!(
@@ -346,13 +348,7 @@ fn by_day_begin_falls_back_to_the_latest_mtime_then_the_epoch() {
         },
     );
     undated.insert(crate::extract::Scope::Parent, by_model);
-    let at = |s: &str| {
-        Some(
-            chrono::DateTime::parse_from_rfc3339(s)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-        )
-    };
+    let at = |s: &str| Some(parse_rfc3339(s).unwrap());
     let older = crate::extract::FileEfficiency {
         mtime: at("2026-05-01T10:00:00Z"),
         undated: undated.clone(),
@@ -363,7 +359,7 @@ fn by_day_begin_falls_back_to_the_latest_mtime_then_the_epoch() {
         ..Default::default()
     };
     let session = fold("s", &[older.clone(), newer]);
-    let day = chrono::NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
+    let day = Date::constant(2026, 5, 4);
     assert_eq!(session.aggregate.raw.by_day[&day]["m"].input, 4);
 
     let bare = crate::extract::FileEfficiency {
@@ -371,13 +367,13 @@ fn by_day_begin_falls_back_to_the_latest_mtime_then_the_epoch() {
         ..Default::default()
     };
     let session = fold("s", &[bare]);
-    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+    let epoch = Date::constant(1970, 1, 1);
     assert_eq!(session.aggregate.raw.by_day[&epoch]["m"].input, 4);
 
     let mut dated = older;
     dated.earliest = at("2026-04-30T23:00:00Z");
     let session = fold("s", &[dated]);
-    let first = chrono::NaiveDate::from_ymd_opt(2026, 4, 30).unwrap();
+    let first = Date::constant(2026, 4, 30);
     assert_eq!(
         session.aggregate.raw.by_day[&first]["m"].input, 4,
         "a timestamp beats any mtime"

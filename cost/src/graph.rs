@@ -135,7 +135,7 @@ pub fn monthly_sparkline(months: &[(String, f64, usize)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
 
     #[test]
     fn test_bar_zero_value() {
@@ -170,12 +170,12 @@ mod tests {
     fn test_format_daily_text_with_bars() {
         let days = vec![
             DaySummary {
-                date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+                date: Date::constant(2026, 3, 10),
                 cost: 20.0,
                 sessions: 3,
             },
             DaySummary {
-                date: NaiveDate::from_ymd_opt(2026, 3, 9).expect("valid date"),
+                date: Date::constant(2026, 3, 9),
                 cost: 10.0,
                 sessions: 1,
             },
@@ -221,12 +221,12 @@ mod tests {
     fn test_daily_chart_few_points() {
         let days = vec![
             DaySummary {
-                date: NaiveDate::from_ymd_opt(2026, 3, 10).expect("valid date"),
+                date: Date::constant(2026, 3, 10),
                 cost: 20.0,
                 sessions: 3,
             },
             DaySummary {
-                date: NaiveDate::from_ymd_opt(2026, 3, 9).expect("valid date"),
+                date: Date::constant(2026, 3, 9),
                 cost: 10.0,
                 sessions: 1,
             },

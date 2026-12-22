@@ -4,7 +4,7 @@
 //! weeks-as-columns: a report covers a month, and a month reads as a calendar. Coordinates are
 //! whole user units in a viewBox exactly as wide as seven cells.
 
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 use log::debug;
 
 /// One cell's side and the gap between cells, in user units.
@@ -35,7 +35,7 @@ pub struct Calendar {
 
 /// Lay out consecutive days starting at `first`, one value per day. `None` when there are no days
 /// or no day has a positive value: an all-blank calendar says nothing a sentence does not.
-pub fn calendar(first: NaiveDate, values: &[f64]) -> Option<Calendar> {
+pub fn calendar(first: Date, values: &[f64]) -> Option<Calendar> {
     let max = values.iter().copied().fold(0.0_f64, f64::max);
     debug!(
         "chart::calendar::calendar: first={first} days={} max={max}",
@@ -45,7 +45,7 @@ pub fn calendar(first: NaiveDate, values: &[f64]) -> Option<Calendar> {
         debug!("chart::calendar::calendar: absent, no day has a positive value");
         return None;
     }
-    let lead = first.weekday().num_days_from_monday() as i64;
+    let lead = first.weekday().to_monday_zero_offset() as i64;
     let step = CELL + GAP;
     let cells: Vec<Cell> = values
         .iter()

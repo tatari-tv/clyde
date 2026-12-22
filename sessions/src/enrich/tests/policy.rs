@@ -5,6 +5,8 @@
 //! On disk, not `open_memory`, so a second connection can read `export_meta.revision` (the cursor
 //! every write advances) and stand in for an older binary's writes.
 
+use common::time::day_span;
+use jiff::SignedDuration;
 use std::process::Command;
 
 use common::repo::ptn::ReposlugPtn;
@@ -51,7 +53,7 @@ impl Catalog {
     fn add(&self, id: &str, cwd: &str, minutes_ago: i64) {
         let parent = write_transcript(self.tmp.path(), id, "some content worth summarizing");
         let mut rec = parsed_record(self.tmp.path(), id, cwd, &parent);
-        rec.modified = dt("2026-06-21T10:00:00Z") - chrono::Duration::minutes(minutes_ago);
+        rec.modified = dt("2026-06-21T10:00:00Z") - SignedDuration::from_mins(minutes_ago);
         self.db.upsert_session(&rec, "desk").unwrap();
     }
 
@@ -393,7 +395,7 @@ fn a_re_pointed_checkout_loses_the_old_slugs_authority() {
     let ctx = ExportContext {
         now: dt("2026-07-01T00:00:00Z"),
         host: "desk".into(),
-        dormant_after: chrono::Duration::days(7),
+        dormant_after: day_span(7),
         scope_policy: opts.scope_policy.clone(),
         work_remote_hosts: opts.work_remote_hosts.clone(),
     };

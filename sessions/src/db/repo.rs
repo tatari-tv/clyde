@@ -5,9 +5,10 @@
 //! `docs/design/2026-07-26-report-story-fidelity.md` (Architecture: "Why monotonic, and why not a
 //! plain COALESCE", "The two tables need OPPOSITE write policies").
 
-use chrono::{DateTime, Utc};
 use common::repo::{PathMap, Resolved};
+use common::time::TimestampExt;
 use eyre::Result;
+use jiff::Timestamp;
 use log::{debug, trace, warn};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
@@ -102,7 +103,7 @@ impl Db {
     /// `repo` and `last_seen`) so a path deleted and re-cloned as a different repo self-corrects --
     /// `repo_paths` is a live map of what a cwd currently resolves to, not a historical fact.
     /// `first_seen` is preserved across an update (only set on the initial insert).
-    pub fn record_repo_path(&self, path: &str, repo: &str, now: DateTime<Utc>) -> Result<()> {
+    pub fn record_repo_path(&self, path: &str, repo: &str, now: Timestamp) -> Result<()> {
         debug!("Db::record_repo_path: path={path} repo={repo}");
         let now = now.to_rfc3339();
         self.conn.execute(

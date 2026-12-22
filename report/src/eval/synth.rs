@@ -19,14 +19,17 @@
 
 use crate::outcome::{Outcomes, PrRef};
 use crate::report::{CollectedSession, Report, build_report};
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use claude_pricing::Pricing;
 use common::metrics::{TokenTotals, price};
 use common::repo::RepoSource;
+use common::time::{TimestampExt, day_span, parse_rfc3339};
 use efficiency::{
     Compaction, CompactionTrigger, McpCalls, RawCounters, SessionEfficiency, SubagentEfficiency, finalize,
 };
 use eyre::Result;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp, ToSpan};
 use log::debug;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -35,7 +38,7 @@ use std::path::PathBuf;
 const HOST: &str = "fixture-host";
 
 /// The frozen `generated` timestamp stamped onto every fixture, replacing `build_report`'s
-/// `Utc::now()`. Without this a regenerated fixture differs from the committed one in exactly one
+/// `Timestamp::now()`. Without this a regenerated fixture differs from the committed one in exactly one
 /// field, every time, and the diff that is supposed to show a generator change shows a clock tick
 /// instead.
 const GENERATED: &str = "2026-06-01T12:00:00Z";
@@ -459,17 +462,19 @@ pub fn analytics_export(report: &Report) -> Result<String> {
 
 /// Parse one of this module's fixed RFC3339 consts. The consts are literals in this file, so a
 /// failure here is a typo caught by the module's own tests, never a runtime input error.
-fn ts(raw: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or_else(|e| panic!("synth: fixed timestamp {raw:?} is not RFC3339: {e}"))
+fn ts(raw: &str) -> Timestamp {
+    parse_rfc3339(raw).unwrap_or_else(|e| panic!("synth: fixed timestamp {raw:?} is not RFC3339: {e}"))
 }
 
 /// Midnight UTC on a fixed calendar date.
-fn day(year: i32, month: u32, date: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(year, month, date, 0, 0, 0)
-        .single()
-        .unwrap_or_else(|| panic!("synth: {year}-{month}-{date} midnight UTC is a real instant"))
+fn day(year: i16, month: i8, date: i8) -> Timestamp {
+    midnight(Date::constant(year, month, date))
+}
+
+fn midnight(date: Date) -> Timestamp {
+    date.to_zoned_datetime(TimeZone::UTC)
+        .unwrap_or_else(|e| panic!("synth: {date} has no UTC midnight: {e}"))
+        .timestamp()
 }
 
 /// The full parameter set for one synthesized session, so the per-kind builders read as data rather
@@ -501,7 +506,7 @@ struct Spec<'a> {
 /// Turn one [`Spec`] into a [`CollectedSession`], building the efficiency object exactly the way
 /// `efficiency::fold` does: the aggregate is the union of the parent's own counters and every
 /// subagent's, so `report::check_fold_invariant` holds by construction.
-fn session(spec: Spec<'_>, since: DateTime<Utc>, rng: &mut Rng, pricing: &Pricing) -> CollectedSession {
+fn session(spec: Spec<'_>, since: Timestamp, rng: &mut Rng, pricing: &Pricing) -> CollectedSession {
     let session_id = format!(
         "{}-{}-4{}-{}-{}",
         rng.hex(8),
@@ -510,8 +515,8 @@ fn session(spec: Spec<'_>, since: DateTime<Utc>, rng: &mut Rng, pricing: &Pricin
         rng.hex(4),
         rng.hex(12)
     );
-    let begin = since + chrono::Duration::days(spec.day_offset) + chrono::Duration::hours(rng.range(8, 16) as i64);
-    let end = begin + chrono::Duration::hours(spec.hours);
+    let begin = since + day_span(spec.day_offset) + SignedDuration::from_hours(rng.range(8, 16) as i64);
+    let end = begin + SignedDuration::from_hours(spec.hours);
 
     let mut parent = counters(spec.models, rng);
     parent.by_skill = tagged(SKILLS, spec.index, &parent, rng);
@@ -566,23 +571,20 @@ fn session(spec: Spec<'_>, since: DateTime<Utc>, rng: &mut Rng, pricing: &Pricin
 /// buckets moved nothing else in a fixture.
 fn spread(
     by_model: &BTreeMap<String, TokenTotals>,
-    begin: DateTime<Utc>,
-    end: DateTime<Utc>,
-) -> BTreeMap<NaiveDate, BTreeMap<String, TokenTotals>> {
-    let mut days: Vec<(NaiveDate, i64)> = Vec::new();
-    let mut at = begin;
-    while at < end {
-        let next_midnight = Utc.from_utc_datetime(
-            &(at.date_naive() + chrono::Duration::days(1))
-                .and_hms_opt(0, 0, 0)
-                .unwrap_or_default(),
-        );
-        let stop = next_midnight.min(end);
-        days.push((at.date_naive(), (stop - at).num_seconds()));
-        at = stop;
+    begin: Timestamp,
+    end: Timestamp,
+) -> BTreeMap<Date, BTreeMap<String, TokenTotals>> {
+    let mut days: Vec<(Date, i64)> = Vec::new();
+    for day in begin.utc_date().series(1.day()) {
+        let start = midnight(day).max(begin);
+        let stop = midnight(day + day_span(1)).min(end);
+        if start >= stop {
+            break;
+        }
+        days.push((day, stop.duration_since(start).as_secs()));
     }
     if days.is_empty() {
-        days.push((begin.date_naive(), 1));
+        days.push((begin.utc_date(), 1));
     }
     let whole: i64 = days.iter().map(|(_, secs)| secs).sum();
     let split = |v: u64| -> Vec<u64> {
@@ -593,7 +595,7 @@ fn spread(
         }
         parts
     };
-    let mut out: BTreeMap<NaiveDate, BTreeMap<String, TokenTotals>> = BTreeMap::new();
+    let mut out: BTreeMap<Date, BTreeMap<String, TokenTotals>> = BTreeMap::new();
     for (model, t) in by_model {
         let fields = [
             split(t.input),
@@ -813,7 +815,7 @@ fn medium_signals(session: &mut CollectedSession, index: usize) {
 
 /// SMALL: one repo, no subagents, every session attributed by `git-origin`, a short window. The
 /// baseline shape -- if a check fails here it is not the fixture's complexity that broke it.
-fn small(rng: &mut Rng, pricing: &Pricing) -> (DateTime<Utc>, DateTime<Utc>, Vec<CollectedSession>) {
+fn small(rng: &mut Rng, pricing: &Pricing) -> (Timestamp, Timestamp, Vec<CollectedSession>) {
     let since = day(2026, 3, 2);
     let until = day(2026, 3, 8);
     let work = work(&format!("{ORG_WORK}/beacon"));
@@ -854,7 +856,7 @@ fn small(rng: &mut Rng, pricing: &Pricing) -> (DateTime<Utc>, DateTime<Utc>, Vec
 /// all four `repo-source` values, and a POSITIVE `(main-session)` residual on every delegating
 /// session (the parent always keeps its own tokens). This is the fixture the judge's coverage
 /// dimension is really measured on.
-fn medium(rng: &mut Rng, pricing: &Pricing) -> (DateTime<Utc>, DateTime<Utc>, Vec<CollectedSession>) {
+fn medium(rng: &mut Rng, pricing: &Pricing) -> (Timestamp, Timestamp, Vec<CollectedSession>) {
     let since = day(2026, 4, 1);
     let until = day(2026, 4, 30);
     (since, until, medium_sessions(since, 44, rng, pricing))
@@ -863,7 +865,7 @@ fn medium(rng: &mut Rng, pricing: &Pricing) -> (DateTime<Utc>, DateTime<Utc>, Ve
 /// MEDIUM's prior period: the same shape over the preceding 30 days, so `prior.comparable` is
 /// `true` and the Month over Month section compares equal ground. Fewer sessions, so the
 /// period-over-period movement is a real one the narrative can name.
-fn medium_prior(rng: &mut Rng, pricing: &Pricing) -> (DateTime<Utc>, DateTime<Utc>, Vec<CollectedSession>) {
+fn medium_prior(rng: &mut Rng, pricing: &Pricing) -> (Timestamp, Timestamp, Vec<CollectedSession>) {
     let since = day(2026, 3, 2);
     let until = day(2026, 3, 31);
     (since, until, medium_sessions(since, 31, rng, pricing))
@@ -871,7 +873,7 @@ fn medium_prior(rng: &mut Rng, pricing: &Pricing) -> (DateTime<Utc>, DateTime<Ut
 
 /// The shared medium-window body, so the period and its prior are built by ONE generator rather
 /// than two that could drift into incomparable shapes.
-fn medium_sessions(since: DateTime<Utc>, count: usize, rng: &mut Rng, pricing: &Pricing) -> Vec<CollectedSession> {
+fn medium_sessions(since: Timestamp, count: usize, rng: &mut Rng, pricing: &Pricing) -> Vec<CollectedSession> {
     // One `repo-source` per repo, so every rule in the four-rule chain is represented and a row's
     // provenance is a stable property of the repo rather than a coin flip per session.
     let sources = [
@@ -936,7 +938,7 @@ fn medium_sessions(since: DateTime<Utc>, count: usize, rng: &mut Rng, pricing: &
 /// NONZERO-token model, a multi-day gap in the middle of the window, sessions carried in from
 /// before `since`, and an attribution that is entirely `path-guess` -- so every `by-repo` row is a
 /// marked guess and nothing in the window is observed.
-fn pathological(rng: &mut Rng, pricing: &Pricing) -> (DateTime<Utc>, DateTime<Utc>, Vec<CollectedSession>) {
+fn pathological(rng: &mut Rng, pricing: &Pricing) -> (Timestamp, Timestamp, Vec<CollectedSession>) {
     let since = day(2026, 5, 1);
     let until = day(2026, 5, 20);
     let work = work(&format!("{ORG_PERSONAL}/driftwood"));

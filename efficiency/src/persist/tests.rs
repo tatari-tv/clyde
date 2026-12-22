@@ -2,8 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use common::EfficiencyConfig;
+use common::time::{day_span, parse_rfc3339};
+use jiff::{Timestamp, ZonedDateTime};
 use session::ParsedSession;
 use sessions::{Db, ExportContext, ExportFilters};
 
@@ -31,8 +32,8 @@ fn config() -> EfficiencyConfig {
     EfficiencyConfig::default()
 }
 
-fn dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+fn dt(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap()
 }
 
 /// A `SessionEfficiency` computed through the REAL pipeline on the multi-subagent fixture.
@@ -50,7 +51,7 @@ fn from_session_scalars_match_the_serialized_json() {
     let session = real_session_efficiency();
     let owned = OwnedEfficiency::from_session(&CollectedSession {
         session_id: SID.to_string(),
-        last_active: chrono::Local::now(),
+        last_active: ZonedDateTime::now(),
         efficiency: session,
         outcomes: crate::outcome::Outcomes::default(),
     })
@@ -132,7 +133,7 @@ fn reindex_populates_null_sessions_without_bumping_updated_at() {
     );
     let ctx = ExportContext {
         now: dt("2026-07-01T00:00:00Z"),
-        dormant_after: chrono::Duration::days(7),
+        dormant_after: day_span(7),
         host: "host-01".to_string(),
         scope_policy: session::ScopePolicy::new(&[std::path::PathBuf::from("/home/alice/repos")], &tatari_wide_ptns()),
         work_remote_hosts: vec!["github.com".to_string()],

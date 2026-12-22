@@ -12,9 +12,11 @@ use crate::chart::{self, Charts};
 use crate::fmt::{format_optional_usd, format_tokens_human, format_usd, short_id};
 use crate::outcome::{self, Outcomes};
 use crate::report::{Report, SessionEntry};
-use chrono::NaiveDate;
 use claude_pricing::{Pricing, TokenUsage};
 use common::repo::RepoSource;
+use common::time::TimestampExt;
+use jiff::ToSpan;
+use jiff::civil::Date;
 use log::{debug, trace};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -675,15 +677,13 @@ impl DayAcc {
 /// days, the same days the buckets are keyed by.
 fn compute_by_day(report: &Report) -> (Vec<DayRow>, DayCoverage) {
     debug!("aggregate::compute_by_day: sessions={}", report.sessions.len());
-    let since_date = report.since.date_naive();
-    let until_date = report.until.date_naive();
-    let in_window = |day: NaiveDate| day >= since_date && day <= until_date;
+    let since_date = report.since.utc_date();
+    let until_date = report.until.utc_date();
+    let in_window = |day: Date| day >= since_date && day <= until_date;
 
-    let mut days: BTreeMap<NaiveDate, DayAcc> = BTreeMap::new();
-    let mut date = since_date;
-    while date <= until_date {
+    let mut days: BTreeMap<Date, DayAcc> = BTreeMap::new();
+    for date in since_date.series(1.day()).take_while(|day| *day <= until_date) {
         days.insert(date, DayAcc::default());
-        date += chrono::Duration::days(1);
     }
 
     let mut out_cents = 0_i64;
@@ -692,8 +692,8 @@ fn compute_by_day(report: &Report) -> (Vec<DayRow>, DayCoverage) {
     let mut unbucketed_cents = 0_i64;
 
     for entry in report.sessions.values() {
-        let begin = entry.begin.date_naive();
-        let mut active: BTreeSet<NaiveDate> = BTreeSet::new();
+        let begin = entry.begin.utc_date();
+        let mut active: BTreeSet<Date> = BTreeSet::new();
         let mut outside = false;
         match &entry.by_day {
             Some(by_day) if !by_day.is_empty() => {
@@ -760,7 +760,7 @@ fn compute_by_day(report: &Report) -> (Vec<DayRow>, DayCoverage) {
         .map(|(date, acc)| {
             let spend = cents::to_dollars(acc.cents);
             DayRow {
-                date: date.format("%Y-%m-%d").to_string(),
+                date: date.strftime("%Y-%m-%d").to_string(),
                 sessions: acc.sessions,
                 spend_raw: spend,
                 spend: format_usd(spend),

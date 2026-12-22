@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use chrono::{DateTime, Utc};
 use common::repo::{ProbeOutcome, RepoSource, Resolved};
+use common::time::parse_rfc3339;
+use jiff::Timestamp;
 use session::ParsedSession;
 use std::path::PathBuf;
 
@@ -12,8 +13,8 @@ const NEW_CWD: &str = "/home/u/repos/tatari-tv/newrepo";
 /// The seeded row's `transcript_path`: `parsed`'s first `jsonl_paths` entry.
 const OLD_TRANSCRIPT: &str = "/home/u/.claude/projects/-home-u-elsewhere-old/a.jsonl";
 
-fn dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+fn dt(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap()
 }
 
 fn parsed(session_id: &str) -> ParsedSession {

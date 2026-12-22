@@ -3,16 +3,16 @@
 use super::*;
 use crate::outcome::{Outcomes, PrRef};
 use crate::report::{ModelTokens, Report, SCHEMA_VERSION, SessionEntry, WINDOW_NOTE};
-use chrono::{DateTime, Utc};
 use common::metrics::TokenTotals;
 use efficiency::{RawCounters, SessionEfficiency, finalize};
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 use tempfile::TempDir;
 
 const SID_SHARED: &str = "9d4c1f28-7a3b-4a9c-93b1-6e2a90d1f042";
 const SID_UNIQUE: &str = "8b21c34d-1e22-4f5a-b91c-1234567890ab";
 
-fn ts(s: &str) -> DateTime<Utc> {
+fn ts(s: &str) -> Timestamp {
     s.parse().unwrap()
 }
 
@@ -315,7 +315,7 @@ fn single_input_is_identity_passthrough() {
     let merged = merge_reports(vec![r]).unwrap();
 
     // TRUE identity passthrough: keys are the ORIGINAL bare session ids (NOT re-keyed to
-    // "<host>/<id>"), `generated` is the original timestamp (NOT a fresh Utc::now), and host /
+    // "<host>/<id>"), `generated` is the original timestamp (NOT a fresh Timestamp::now), and host /
     // since / until / totals are all the input's own values, unchanged.
     assert!(
         merged.sessions.contains_key(SID_SHARED),
