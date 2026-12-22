@@ -84,7 +84,12 @@ use crate::model::{
 ///    `by-day` is offered for recompute, and keeps its old blob when no recompute can succeed. The
 ///    version bump exists for `snapshot_before_v15`, the pre-change copy. See
 ///    `docs/design/2026-10-10-report-html-dashboard.md`.
-const SCHEMA_VERSION: i64 = 15;
+/// v16 is v15's shape again: NO columns, NO rewritten rows. The efficiency blob grew the per-call
+///    maps (`efficiency::RawCounters::skill_calls` / `mcp_calls`), and the backfill predicate widened
+///    once more: a row whose blob lacks `skill-calls` is offered for recompute, so every row with
+///    bytes is recomputed once and one with no bytes keeps its stored accounting. The version bump
+///    exists for `snapshot_before_v16`. See `docs/design/2026-10-11-report-workload-calls.md`.
+const SCHEMA_VERSION: i64 = 16;
 /// Per-connection busy timeout: wait rather than instantly erroring on a concurrent writer.
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 /// Default cap on `search` results when the caller does not specify one.
@@ -290,6 +295,9 @@ pub struct EfficiencyWrite<'a> {
 /// A handle to the navigational store. Single-writer by design (a CLI process at a time).
 pub struct Db {
     conn: Connection,
+    /// The on-disk file, `None` in memory. The indexer keys its per-session locks off it
+    /// ([`crate::lock`]); an in-memory store has no other process to exclude.
+    path: Option<std::path::PathBuf>,
 }
 
 impl Db {
@@ -302,6 +310,11 @@ impl Db {
         let conn =
             Connection::open(path).with_context(|| format!("failed to open sessions.db at {}", path.display()))?;
         Self::init(conn, Some(path))
+    }
+
+    /// The on-disk file this store was opened at; `None` for an in-memory store.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// In-memory store for tests.
@@ -325,9 +338,13 @@ impl Db {
             migrate::snapshot_before_v13(&conn, path).context("failed to snapshot the DB before the v13 migration")?;
             migrate::snapshot_before_v14(&conn, path).context("failed to snapshot the DB before the v14 migration")?;
             migrate::snapshot_before_v15(&conn, path).context("failed to snapshot the DB before the v15 migration")?;
+            migrate::snapshot_before_v16(&conn, path).context("failed to snapshot the DB before the v16 migration")?;
         }
         migrate::migrate(&conn).context("failed to migrate schema")?;
-        Ok(Self { conn })
+        // Canonical, the same path `crate::lock` keys on, so the indexer and the move agree on the
+        // lock dir whatever alias each was handed.
+        let path = path.map(crate::lock::canonical_db_path).transpose()?;
+        Ok(Self { conn, path })
     }
 
     /// Total session rows (archived included).
@@ -451,7 +468,8 @@ impl Db {
 
     /// Rows the efficiency backfill should compute, archived or not, each with the path fields the
     /// pricing resolver needs: un-annotated rows (`efficiency_json IS NULL`), plus annotated rows whose
-    /// blob predates per-day buckets (no `$.aggregate.raw."by-day"` key, schema v15).
+    /// blob predates per-day buckets (no `$.aggregate.raw."by-day"` key, schema v15) or per-call counts
+    /// (no `$.aggregate.raw."skill-calls"` key, schema v16).
     ///
     /// This is the backfill/reindex predicate: `upsert_session` skips rows whose transcript mtime is
     /// unchanged, so a bare v6 migration leaves every EXISTING session's efficiency `NULL` forever --
@@ -462,7 +480,8 @@ impl Db {
     /// drift: an older clyde keeps running on a v15 catalog ([`migrate::migrate`] returns early once
     /// `user_version >= SCHEMA_VERSION`) and can rewrite a blob without `by-day` while the column
     /// still claimed one. Reading the key means the next new-binary reindex simply picks such a row
-    /// up again. [`EfficiencyCandidate::stored_tokens`] tells the caller which kind each row is, because
+    /// up again. [`EfficiencyCandidate::stored_tokens`] tells the caller which kind each row is, and
+    /// [`EfficiencyCandidate::stored_has_skill_calls`] which dedupe rule its blob was priced under, because
     /// the two fail differently: a bucket-less row whose bytes are gone keeps its stored accounting
     /// rather than being counted unrecoverable. `json_valid` guards the extract so one corrupt blob
     /// cannot fail the whole query; such a row is left for `report collect` to reject by name.
@@ -482,9 +501,12 @@ impl Db {
              + coalesce(json_extract(efficiency_json, '$.aggregate.raw.\"output-tokens\"'), 0) \
              + coalesce(json_extract(efficiency_json, '$.aggregate.raw.\"cache-read-tokens\"'), 0) \
              + coalesce(json_extract(efficiency_json, '$.aggregate.raw.\"cache-5m-write-tokens\"'), 0) \
-             + coalesce(json_extract(efficiency_json, '$.aggregate.raw.\"cache-1h-write-tokens\"'), 0) END \
+             + coalesce(json_extract(efficiency_json, '$.aggregate.raw.\"cache-1h-write-tokens\"'), 0) END, \
+             json_extract(efficiency_json, '$.aggregate.raw.\"skill-calls\"') IS NOT NULL \
              FROM sessions WHERE efficiency_json IS NULL \
-             OR (json_valid(efficiency_json) AND json_extract(efficiency_json, '$.aggregate.raw.\"by-day\"') IS NULL)",
+             OR (json_valid(efficiency_json) AND \
+               (json_extract(efficiency_json, '$.aggregate.raw.\"by-day\"') IS NULL \
+                OR json_extract(efficiency_json, '$.aggregate.raw.\"skill-calls\"') IS NULL))",
         )?;
         let candidates: Vec<EfficiencyCandidate> = stmt
             .query_map([], |r| {
@@ -494,6 +516,7 @@ impl Db {
                     project_dir: r.get(2)?,
                     staged_path: r.get::<_, Option<String>>(3)?.map(PathBuf::from),
                     stored_tokens: r.get::<_, Option<i64>>(4)?.map(|t| t.max(0) as u64),
+                    stored_has_skill_calls: r.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -609,6 +632,19 @@ impl Db {
             params![session_id, staged_dir.to_string_lossy()],
         )?;
         Ok(n > 0)
+    }
+
+    /// Every distinct session cwd still on disk, archived rows included. Claude Code reads
+    /// `cleanupPeriodDays` from a project's `.claude/settings{,.local}.json`, and a project whose
+    /// sessions were all reaped can still hold the file that sets the window.
+    pub fn project_dirs(&self) -> Result<Vec<PathBuf>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT cwd FROM sessions WHERE cwd IS NOT NULL")?;
+        let cwds: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let on_disk: Vec<PathBuf> = cwds.into_iter().map(PathBuf::from).filter(|p| p.is_dir()).collect();
+        debug!("Db::project_dirs: {} distinct cwds still on disk", on_disk.len());
+        Ok(on_disk)
     }
 
     /// Non-archived sessions eligible for staging: all of them when `dormant_before` is `None`, else
@@ -1399,6 +1435,7 @@ mod migrate;
 /// `Db::enrich_summary`, plus schema v12's `scope_version`. Split out for file-size discipline,
 /// mirroring `catalog`/`query`/`repo`/`activity`.
 mod enrich;
+pub(crate) use enrich::{EvidenceRow, evidence_from_row};
 pub use enrich::{RoutingRow, ScopeEvidence};
 
 /// Schema v13's routing state: the conclusive-probe record (`Db::record_probe`, `Db::probe_of`,
@@ -1418,6 +1455,11 @@ pub use activity::{IndexedRow, ParseDerivedWrite, SkipKey};
 /// catalog-backed `common::repo::PathMap` impl. Split out for file-size discipline, mirroring
 /// `catalog`/`query`'s own-concern-per-file shape.
 mod repo;
+
+/// The `clyde session move` catalog commit (`Db::relocate`): one transaction that rewrites a row's
+/// location and REPLACES its repo facts. Split out for file-size discipline.
+mod relocate;
+pub use relocate::{GateEvidence, RelocateRow};
 
 /// The EMPTY policy's fingerprint (schema v14): what a test with no policy of its own records a
 /// decision under and selects candidates with, so the two agree and `scope_policy` stays inert.

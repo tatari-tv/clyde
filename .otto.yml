@@ -10,7 +10,7 @@ tasks:
   lint:
     help: "Run whitespace and convention linting"
     bash: |
-      whitespace -r
+      whitespace -r --check
       echo ""
       echo "=== Deny _variable binding pattern ==="
       # Scope is the whole tree with only `target` excluded, matching the em-dash lint below. The
@@ -22,12 +22,11 @@ tasks:
       # exit as "clean". That is the exact fail-open that made the em-dash lint below a no-op in CI
       # from the day it landed, caught on PR #78 by the status check this one copies.
       #
-      # Drop-guard carve-out, deliberately absent: `rules/rust.md` permits `let _guard = ...` for an
-      # RAII guard whose whole purpose is `Drop`, and this pattern rejects that form. Zero such
-      # bindings exist in the tree today. If one is ever added, WIDEN THIS LINT to admit it. Do not
-      # rename the binding to satisfy a lint that is narrower than the rule it enforces.
+      # Drop-guard carve-out: `rules/rust.md` permits `let _guard = ...` for an RAII guard whose
+      # whole purpose is `Drop`, so a binding named exactly `_guard` is admitted (the session move's
+      # per-session flock is the first). Any other `_name` binding still fails.
       var_status=0
-      grep -rn --include='*.rs' --exclude-dir=target -P '(\blet\s+(mut\s+)?|[(,]\s*|\|\s*|\bfor\s+)_[a-zA-Z]' . || var_status=$?
+      grep -rn --include='*.rs' --exclude-dir=target -P '(\blet\s+(mut\s+)?|[(,]\s*|\|\s*|\bfor\s+)_(?!guard\b)[a-zA-Z]' . || var_status=$?
       case "$var_status" in
         0)
           echo ""
@@ -152,7 +151,20 @@ tasks:
       echo "✅ All CI checks passed!"
 
   mutants:
-    help: "Mutation-test the routing path; ZERO unannotated survivors (NOT part of ci: see below)"
+    help: "Mutation-test: no args = routing-path audit (ZERO survivors); --diff = CI run scoped to a diff (NOT part of ci)"
+    params:
+      --diff:
+        default: ""
+        help: "Unified diff FILE: test only mutants in the changed lines (replaces the -f routing list)"
+      --shard:
+        default: ""
+        help: "Run shard k/N of the mutant set (round-robin); e.g. 0/4"
+      --jobs:
+        default: ""
+        help: "Parallel mutant jobs (default 4; rejected with --in-place)"
+      --in-place:
+        default: false
+        help: "Mutate this checkout instead of copying it per job (single job; CI uses this)"
     bash: |
       # The gate register item 4 needed and did not have. A test that does not BITE is a surviving
       # mutant, and that is the one check which catches the whole defect class automatically, forever,
@@ -167,8 +179,12 @@ tasks:
       #
       # VERSION PINNED so a toolchain refresh cannot silently change the gate: a newer cargo-mutants
       # that generates different mutants would change what "zero" means without anyone deciding to.
-      MUTANTS_VERSION="27.1.0"
-      have=$(cargo mutants --version 2>/dev/null | awk '{print $2}')
+      # The reusable `mutants.yml` exports MUTANTS_VERSION and installs the prebuilt binary first, so
+      # in CI the check below passes and nothing is compiled from source.
+      # A stale `rc` from a prior run must not outlive a refused or failed run below.
+      rm -f rc
+      MUTANTS_VERSION="${MUTANTS_VERSION:-27.1.0}"
+      have=$(cargo mutants --version 2>/dev/null | awk '{print $2}' || true)
       if [ "$have" != "$MUTANTS_VERSION" ]; then
         echo "installing cargo-mutants $MUTANTS_VERSION (found: ${have:-none})"
         cargo install cargo-mutants --version "$MUTANTS_VERSION" --locked
@@ -233,28 +249,114 @@ tasks:
       # Floored at 1 for a host with fewer cores than jobs. Capping rayon does not change any
       # assertion -- `par_iter().map().collect()` is order-preserving regardless of pool size, and
       # none of the mutated files reasons about thread counts.
-      MUTANT_JOBS=8
+      #
+      # Contract (design 2026-10-14-mutants-on-prs.md, Architecture 2): `--in-place` and `--jobs`
+      # together is a loud error here, because cargo-mutants 27.1.0 rejects the pair anyway
+      # (`'--in-place' cannot be used with '--jobs'`) and a clear message beats its usage dump.
+      # `--in-place` is single-job by construction, so RAYON_NUM_THREADS divides by 1 under it.
+      if [ "${in_place}" = "true" ] && [ -n "${jobs}" ]; then
+        echo "mutants: --in-place and --jobs cannot be used together (--in-place runs one job)" >&2
+        exit 2
+      fi
+      if [ "${in_place}" = "true" ]; then
+        MUTANT_JOBS=1
+        JOBS_ARGS=(--in-place)
+      else
+        MUTANT_JOBS="${jobs:-4}"
+        JOBS_ARGS=(--jobs "$MUTANT_JOBS")
+      fi
       CORES=$(nproc)
       export RAYON_NUM_THREADS=$(( CORES / MUTANT_JOBS > 0 ? CORES / MUTANT_JOBS : 1 ))
       echo "mutants: --jobs $MUTANT_JOBS x RAYON_NUM_THREADS=$RAYON_NUM_THREADS on $CORES cores"
 
-      cargo mutants --workspace --timeout 300 \
-        -f "session/src/scope.rs" \
-        -f "common/src/repo.rs" \
-        -f "sessions/src/enrich.rs" \
-        -f "sessions/src/db/enrich.rs" \
-        -f "efficiency/src/outcome.rs" \
-        -f "sessions/src/db/migrate.rs" \
-        -f "report/src/bands.rs" \
-        -f "report/src/chart.rs" \
-        -f "report/src/chart/line.rs" \
-        -f "report/src/chart/bars.rs" \
-        -f "report/src/chart/stack.rs" \
-        -f "report/src/chart/treemap.rs" \
-        -f "report/src/chart/waterfall.rs" \
-        -f "report/src/chart/histogram.rs" \
-        -f "report/src/chart/calendar.rs" \
-        --jobs "$MUTANT_JOBS"
+      # Scope. `--diff FILE` means the diff IS the scope, so the routing `-f` list is NOT applied
+      # (a PR's change is wherever it is). `.cargo/mutants.toml` excludes still apply, since
+      # cargo-mutants reads that file itself. No `--diff` = the unchanged local audit run.
+      #
+      # A non-empty diff with no `+++ b/` header is refused. cargo-mutants matches paths by the
+      # `a/ b/` prefixes; a `diff.mnemonicPrefix` diff (`i/ w/`, set in Scott's dotfiles) lists 0
+      # mutants and exits 0. Measured in Phase 2: a silent false green on any local `<(git diff)`.
+      if [ -n "${diff}" ]; then
+        # Copy first: `--diff <(git diff)` is a pipe, readable once and never `-s`.
+        diff_copy=$(mktemp)
+        trap 'rm -f "$diff_copy"' EXIT
+        cat "${diff}" > "$diff_copy"
+        if [ -s "$diff_copy" ] && ! grep -q '^+++ ' "$diff_copy"; then
+          echo "mutants: ${diff} is not a unified diff (no '+++' file header)" >&2
+          exit 2
+        fi
+        # Every new-file header must be `+++ b/` (or /dev/null): one other prefix
+        # silently drops that file from the mutant set.
+        bad=$(awk '
+          # "@@ -12,3 +12,4 @@": the hunk body is the next 3 old and 4 new lines (count defaults to 1)
+          /^@@ / {
+            split($2, old_range, ","); old_left = (2 in old_range) ? old_range[2] : 1
+            split($3, new_range, ","); new_left = (2 in new_range) ? new_range[2] : 1
+            next
+          }
+          # Inside a hunk: consume the line, so "+++ ..." content is never read as a header
+          old_left > 0 || new_left > 0 {
+            if (/^ /)  { old_left--; new_left-- }
+            if (/^-/)  { old_left-- }
+            if (/^\+/) { new_left-- }
+            next
+          }
+          /^\+\+\+ / { print }
+        ' "$diff_copy" | grep -v -e '^+++ b/' -e '^+++ /dev/null' || true)
+        if [ -n "$bad" ]; then
+          echo "mutants: ${diff} has headers without the 'b/' prefix (e.g. '$(head -n1 <<< "$bad")'); regenerate it with 'git -c diff.mnemonicPrefix=false diff' (other prefixes match nothing and test nothing)" >&2
+          exit 2
+        fi
+        SCOPE_ARGS=(--in-diff "$diff_copy")
+      else
+        SCOPE_ARGS=(
+          -f "session/src/scope.rs"
+          -f "common/src/repo.rs"
+          -f "sessions/src/enrich.rs"
+          -f "sessions/src/db/enrich.rs"
+          -f "efficiency/src/outcome.rs"
+          -f "sessions/src/db/migrate.rs"
+          -f "report/src/bands.rs"
+          -f "report/src/chart.rs"
+          -f "report/src/chart/line.rs"
+          -f "report/src/chart/bars.rs"
+          -f "report/src/chart/stack.rs"
+          -f "report/src/chart/treemap.rs"
+          -f "report/src/chart/waterfall.rs"
+          -f "report/src/chart/histogram.rs"
+          -f "report/src/chart/calendar.rs"
+        )
+      fi
+
+      # `--sharding round-robin`: the 27.1.0 default `slice` gives ceil(total/N) chunks, so 5 mutants
+      # over N=4 yields 2,2,1,0 and a shard can be empty. Round-robin spreads them evenly.
+      SHARD_ARGS=()
+      if [ -n "${shard}" ]; then
+        SHARD_ARGS=(--shard "${shard}" --sharding round-robin)
+      fi
+
+      # No feature flags: they must match `otto test`, which is `cargo test --workspace --no-fail-fast`.
+      #
+      # cargo-mutants' RAW exit code goes to `rc` beside `mutants.out/` BEFORE this task exits
+      # non-zero. otto collapses any task failure to exit 1, and the report job has to tell
+      # 2 (missed), 3 (timeout), 4 (baseline failed), 5/6 (diff mismatch/invalid) apart. The task
+      # still exits with that code, so a local run fails loudly.
+      # MEMORY CAP. cargo-mutants bounds a mutant by TIME (`--timeout`), never by memory, and a
+      # mutated loop can allocate without limit for the whole timeout, times every job. On ripr
+      # (2026-12-02) a run grew until systemd-oomd killed the terminal's whole cgroup, taking herdr
+      # and every agent with it. Running inside its own transient scope makes the runaway the only
+      # thing that dies. `MemorySwapMax=0` so a runaway fails fast instead of thrashing swap.
+      # Skipped where there is no user systemd (CI runners): they are isolated per job already.
+      CAP=()
+      if [ -z "${CI:-}" ] && command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet true 2>/dev/null; then
+        CAP=(systemd-run --user --scope --quiet -p "MemoryMax=${MUTANTS_MEMORY_MAX:-32G}" -p MemorySwapMax=0)
+      fi
+      rc=0
+      "${CAP[@]}" cargo mutants --workspace --timeout 300 --annotations auto \
+        "${SCOPE_ARGS[@]}" "${SHARD_ARGS[@]}" "${JOBS_ARGS[@]}" || rc=$?
+      echo "$rc" > rc
+      echo "mutants: cargo-mutants exit code $rc written to $(pwd)/rc"
+      exit "$rc"
 
   eval:
     help: "Judged render eval over the committed fixtures (PAID: LLM calls; NOT part of ci)"

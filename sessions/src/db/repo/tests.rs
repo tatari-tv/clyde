@@ -61,7 +61,7 @@ fn upsert_repo_writes_on_first_resolution() {
         repo: "tatari-tv/clyde".into(),
         source: RepoSource::GitOrigin,
     };
-    db.upsert_repo(UUID_A, &resolved).unwrap();
+    db.upsert_repo(UUID_A, None, &resolved).unwrap();
 
     let row = repo_row(&db, UUID_A);
     assert_eq!(row.repo.as_deref(), Some("tatari-tv/clyde"));
@@ -80,6 +80,7 @@ fn upsert_repo_rejects_a_downgrade() {
     seed(&db, UUID_A);
     db.upsert_repo(
         UUID_A,
+        None,
         &common::repo::Resolved {
             repo: "tatari-tv/clyde".into(),
             source: RepoSource::KnownPath,
@@ -89,6 +90,7 @@ fn upsert_repo_rejects_a_downgrade() {
 
     db.upsert_repo(
         UUID_A,
+        None,
         &common::repo::Resolved {
             repo: "tatari-tv/clyde-ft".into(),
             source: RepoSource::PathGuess,
@@ -114,6 +116,7 @@ fn upsert_repo_accepts_an_upgrade() {
     seed(&db, UUID_A);
     db.upsert_repo(
         UUID_A,
+        None,
         &common::repo::Resolved {
             repo: "tatari-tv/clyde-ft".into(),
             source: RepoSource::PathGuess,
@@ -123,6 +126,7 @@ fn upsert_repo_accepts_an_upgrade() {
 
     db.upsert_repo(
         UUID_A,
+        None,
         &common::repo::Resolved {
             repo: "tatari-tv/clyde".into(),
             source: RepoSource::KnownPath,
@@ -144,6 +148,7 @@ fn upsert_repo_is_a_noop_on_an_equal_rank() {
     seed(&db, UUID_A);
     db.upsert_repo(
         UUID_A,
+        None,
         &common::repo::Resolved {
             repo: "tatari-tv/clyde".into(),
             source: RepoSource::GitOrigin,
@@ -152,6 +157,7 @@ fn upsert_repo_is_a_noop_on_an_equal_rank() {
     .unwrap();
     db.upsert_repo(
         UUID_A,
+        None,
         &common::repo::Resolved {
             repo: "different/repo".into(),
             source: RepoSource::GitOrigin,
@@ -171,6 +177,7 @@ fn upsert_repo_is_a_noop_for_an_absent_session() {
     let db = Db::open_memory().unwrap();
     db.upsert_repo(
         "nonexistent-session",
+        None,
         &common::repo::Resolved {
             repo: "a/b".into(),
             source: RepoSource::GitOrigin,
@@ -217,6 +224,7 @@ fn clear_repo_resets_one_named_session() {
     for id in [UUID_A, UUID_B] {
         db.upsert_repo(
             id,
+            None,
             &common::repo::Resolved {
                 repo: "tatari-tv/clyde".into(),
                 source: RepoSource::GitOrigin,
@@ -247,6 +255,7 @@ fn clear_repo_resets_every_session_when_none_named() {
     for id in [UUID_A, UUID_B] {
         db.upsert_repo(
             id,
+            None,
             &common::repo::Resolved {
                 repo: "tatari-tv/clyde".into(),
                 source: RepoSource::GitOrigin,
@@ -271,6 +280,7 @@ fn snapshot_then_restore_puts_a_cleared_attribution_back() {
     seed(&db, UUID_B);
     db.upsert_repo(
         UUID_A,
+        None,
         &Resolved {
             repo: "tatari-tv/clyde".into(),
             source: RepoSource::GitOrigin,
@@ -279,6 +289,7 @@ fn snapshot_then_restore_puts_a_cleared_attribution_back() {
     .unwrap();
     db.upsert_repo(
         UUID_B,
+        None,
         &Resolved {
             repo: "scottidler/loopr".into(),
             source: RepoSource::FilesTouched,
@@ -311,6 +322,7 @@ fn snapshot_skips_unattributed_rows_and_restore_is_unconditional() {
     seed(&db, UUID_B);
     db.upsert_repo(
         UUID_A,
+        None,
         &Resolved {
             repo: "tatari-tv/clyde".into(),
             source: RepoSource::FilesTouched,
@@ -329,6 +341,7 @@ fn snapshot_skips_unattributed_rows_and_restore_is_unconditional() {
     db.clear_repo(None).unwrap();
     db.upsert_repo(
         UUID_A,
+        None,
         &Resolved {
             repo: "wrong/answer".into(),
             source: RepoSource::GitOrigin,
@@ -355,6 +368,7 @@ fn snapshot_of_one_named_session_ignores_the_rest() {
     for id in [UUID_A, UUID_B] {
         db.upsert_repo(
             id,
+            None,
             &Resolved {
                 repo: "tatari-tv/clyde".into(),
                 source: RepoSource::GitOrigin,

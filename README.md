@@ -23,7 +23,7 @@ pricing/    was claude-pricing     : pricing data, JSONL parsing, cost math (lib
 ## Command surface
 
 ```
-clyde session  <search|ls|resume|tag|reindex|stage|enrich|doctor>        # catalog
+clyde session  <search|ls|resume|move|tag|reindex|export|stage|enrich|scope|doctor>   # catalog
 clyde mcp      <serve|register|unregister|status|bundle>                 # session-catalog MCP server
 clyde report   <collect|render>                                          # was `cr`; render: markdown|pdf|html|marquee-html|marquee-markdown
 clyde cost     <today|yesterday|daily|weekly|monthly|session|statusline|pricing>   # was `ccu`
@@ -34,13 +34,72 @@ clyde doctor                                                             # healt
 
 `clyde` owns one common global, `--log-level`, and passes it down to each tool.
 
+## Moving sessions
+
+`clyde session move <id|prefix|terms> --to <dir>` relocates one Claude Code session so it files
+under the target project directory. Afterwards `claude --resume <id>` from the target, the
+`/resume` picker, and `clyde session resume` all find it there.
+
+What moves: the transcript and its `<id>/` directory (including `subagents/`), the recorded primary
+`cwd` (exact matches of the session's first top-level `cwd` only), the session's own path
+self-references, and the catalog row.
+
+What does not move:
+
+- A session open in a running Claude Code process (refused).
+- Other paths inside tool calls and tool output: that is history.
+- Nested `cwd` values and top-level `cwd` values other than the primary cwd.
+- Claude Code's own state: `.config.json` `projects[...]`, `history.jsonl`, per-project `memory/`.
+- A session across the work/personal scope boundary (refused).
+- Staged-only (TTL-reaped) sessions, and bulk moves.
+
+`move` is CLI-only. The sessions MCP server stays read-only.
+
+Every preflight refusal is read-only: it happens before the move changes anything and exits 1.
+(The lazy reindex every `clyde session` command runs still happens first and may refresh the
+catalog from disk; `--no-reindex` skips it.) Refusals include: `--to` is not an
+existing directory; `CLAUDE_CODE_PROJECT_DIR_NAME` is set; another move or a reindex of the same
+session is running (a reindex skips a session while its move runs, and a later reindex picks it
+up); the session is live (a `<claude-dir>/sessions/<pid>.json` names it); a transcript or a
+registry entry is not a regular file; the session has no live transcript or no recorded
+`cwd`; the destination project dir already holds that session id; the target's encoded name
+collides with the source's for a different directory; the source and destination scopes differ;
+the session's scope is settled but the target's is still provisional (a later pass could
+reclassify it).
+
+Exit codes:
+
+- `0`: moved, or already in the target. Post-commit cleanup problems warn on stderr and name each
+  leftover path.
+- `1`, preflight refusal: nothing changed.
+- `1`, failure after preparation started (writing the copies, the pre-commit re-check, or the
+  catalog commit): the prepared destination copies are rolled back and the source is untouched.
+  If the rollback cannot remove everything, stderr names each path left at the destination.
+- `1`, the move failed before its commit but the catalog already points at the prepared copy:
+  both copies are kept, stderr names both paths and says the catalog points at the destination.
+  The per-session lock keeps a reindex away from a running move, so this is a safety net.
+- `1`, the source grew after the commit: both copies are kept and the catalog points at the
+  destination.
+- `2`: usage errors (clap).
+
+An id-shaped argument must resolve to exactly one session and
+never falls through to a text search. Search terms never select a session on their own, even with
+a single hit: with a TTY the hits go to the picker, without one they are printed and the move exits 1. `--no-reindex` skips the lazy reindex.
+
+```
+$ clyde session move 3f2a9c1e --to ~/repos/tatari-tv/clyde
+moved 3f2a9c1e-... /home/me/old-dir -> /home/me/repos/tatari-tv/clyde
+```
+
 ## External tools in `--help`
 
 Subcommands that shell out to external binaries (not linked libraries) advertise them, with live
 install status, in a `REQUIRED TOOLS` block at the end of their `--help`: `clyde report` (persona,
-pandoc, marquee, git, jq), `clyde session resume` (claude), `clyde permit apply` (rkvr), and
-`clyde bootstrap` (systemctl). The probes run only when that specific `--help` is requested, never
-on a normal invocation. Rendering lives in `common::tools`.
+pandoc, marquee, git, jq), `clyde session resume` (claude, fzf), `clyde permit apply` (rkvr), and
+`clyde bootstrap` (systemctl). The probes run only when that specific `--help` is requested or
+`clyde doctor` runs, never on any other invocation. `clyde doctor` lists all of them in one REQUIRED TOOLS block, and the root
+`clyde --help` points there. A missing tool never fails `doctor`'s exit. Rendering lives in
+`common::tools`.
 
 ## Report formats
 
@@ -285,6 +344,13 @@ projects-dir: ~/.claude/projects   # where transcripts live (default)
 reindex-on-start: true             # one-shot incremental reindex at startup (default)
 ```
 
+The startup reindex is synchronous: `initialize` answers only after it finishes. On a large
+catalog an incremental pass takes over a minute (about 90 s for 262k transcripts), which exceeds the
+MCP host's connect timeout (30 s in Claude Code), so the server fails to connect. For a large
+catalog, set `reindex-on-start: false` and keep the catalog fresh with a scheduled
+`clyde session reindex` (see "Reaped transcripts, staging", below). The server never reindexes
+after startup, so with the flag off its index is as fresh as the last scheduled run.
+
 ## Resuming sessions
 
 `clyde session resume <id>` opens a session in the directory it originally ran in, in one step -
@@ -295,12 +361,40 @@ When `claude` exits you are returned to your original shell prompt and directory
 ```bash
 clyde session resume 3bc0a20d                  # resume in original directory, default model
 clyde session resume 3bc0a20d -- --model opus  # forward --model opus to claude
+clyde session resume <query...>                # search terms instead of an id
+clyde session resume                           # pick among the most recent sessions
+clyde session resume marquee publish -- --model opus
 ```
 
 The `--` before any claude flags is required: `clyde session resume <id> --model opus` (no `--`)
 will produce a parse error. This is intentional - clyde does not parse claude's flags.
 
-The session id may be a unique prefix. `clyde session ls` or `clyde session search` show ids.
+A single argument that is a full id or a unique id prefix resolves directly. `clyde session ls` or
+`clyde session search` show ids. Anything else (several words, a word that is not hex, an ambiguous
+prefix) is treated as search terms and runs the same search as `clyde session search`:
+
+- No match: `✗ no session matches "<query>"`, exit 1.
+- One match: prints `→ resuming <short-id>  <repo:branch>  <title>` to stderr and resumes it. A
+  lone match that only hit some of the words (any-term fallback), or one from a truncated result
+  set, goes to the picker instead, never straight to claude.
+- Several matches: an `fzf` picker opens, one row per session, with the summary (or first prompt)
+  and the matching snippet in a preview pane. The header names the match count, notes an any-term
+  fallback when no session matched every term, and flags a truncated result set. Enter resumes the
+  chosen row (no announce line, you just picked it). Esc or Ctrl-C prints `✗ cancelled` and exits 130.
+- Picker cases with no TTY on stdin: prints the matches exactly as `clyde session search` would
+  (the `SearchResults` JSON when stdout is piped, the listing when it is a terminal), then
+  `✗ N sessions match; pass an id` (or `✗ more than N sessions match (list truncated); refine the
+  query or pass an id` when the list was truncated) and exits 1. Nothing is launched.
+
+With no query, `clyde session resume` opens the same picker over the 50 most recent unarchived
+sessions, newest first. It always opens the picker, even for one session; an empty catalog prints
+`✗ no sessions in the catalog` and exits 1. With no TTY on stdin it prints the list as
+`clyde session ls` would, then `✗ listed the N most recent sessions; pass an id or search terms`,
+and exits 1.
+
+The picker needs `fzf` on PATH. If it is missing, resume fails loudly (`✗ fzf not found on PATH`)
+and exits 1; a clean one-match result and the id path never need it. clyde clears `FZF_DEFAULT_OPTS` and
+`FZF_DEFAULT_OPTS_FILE` for the child, so a personal fzf config cannot auto-select a row.
 
 ## Reaped transcripts, staging, and what `archived` means
 
@@ -324,11 +418,75 @@ nothing.
 Two operational notes:
 
 1. **Run `clyde session reindex` on a timer so staging beats the TTL.** `reindex` stages every
-   dormant (>=7d idle) transcript before pricing, so a durable copy exists before Claude Code can
-   reap it. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that does this every
-   6h, and `clyde doctor` reports whether that timer is present. Without it, sessions keep aging
-   into the permanently-unpriceable state. `clyde session stage` remains the manual, tunable entry
-   point (`--dormant-after`, `--all`).
+   transcript idle for Claude Code's `cleanupPeriodDays` less 7 days, before pricing, so a durable
+   copy exists before Claude Code can reap it and no copy is made of a session the TTL is nowhere
+   near (30d default -> staged after 23d idle; 365d -> after 358d). The window is the managed
+   settings under `/etc/claude-code` (`CLYDE_MANAGED_SETTINGS_DIR` overrides the path) when they set
+   it, else the SHORTEST of `~/.claude/settings.json` and the `.claude/settings{,.local}.json` of
+   every cataloged session dir and every `<org>/<repo>` clone under `repo-roots`, each read at
+   every level up to its git root (Claude Code takes the local file from the git root for a
+   session in a subdirectory): Claude Code honors
+   the key in project files too, so one repo can set a shorter window than the user file, even a
+   fresh clone that has no sessions yet. A project outside both is not seen until its first session
+   is reindexed. When any of those files is unreadable or invalid (a settings path that is not a
+   regular file, or is over 1 MiB, counts as unreadable and is never read), it counts as 7d, so
+   staging waits at most 7d unless a readable window is shorter still. An unreadable catalog
+   does the same: the window comes from the files that can be read, capped at 7d. `clyde bootstrap --install-timer` installs a `clyde-reindex` timer that
+   does this every 6h, and `clyde doctor` reports whether that timer is present and the cutoff in
+   force. Without it, sessions keep aging into the permanently-unpriceable state. `clyde session
+   stage` uses the same cutoff by default and remains the manual, tunable entry point
+   (`--dormant-after`, `--all`).
+
+   **macOS has no systemd, so `--install-timer` does not apply.** Schedule the same command with a
+   launchd agent. Save this as `~/Library/LaunchAgents/com.user.clyde-reindex.plist`, using the
+   absolute path from `command -v clyde` (launchd's `PATH` is minimal). Also replace both log paths
+   (`/Users/YOU/...`) with writable absolute paths under your home directory, or launchd cannot
+   write the job's output:
+
+   ```xml
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0">
+   <dict>
+       <key>Label</key><string>com.user.clyde-reindex</string>
+       <key>ProgramArguments</key>
+       <array>
+           <string>/absolute/path/to/clyde</string>
+           <string>session</string>
+           <string>reindex</string>
+       </array>
+       <key>StartCalendarInterval</key><dict><key>Minute</key><integer>15</integer></dict>
+       <key>RunAtLoad</key><true/>
+       <key>Nice</key><integer>10</integer>
+       <key>ProcessType</key><string>Background</string>
+       <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/clyde-reindex.log</string>
+       <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/clyde-reindex.log</string>
+   </dict>
+   </plist>
+   ```
+
+   ```bash
+   plutil -lint ~/Library/LaunchAgents/com.user.clyde-reindex.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.clyde-reindex.plist
+   launchctl print gui/$(id -u)/com.user.clyde-reindex   # state, last exit code
+   ```
+
+   To stop the scheduled reindex, unload the agent (it loads again at next login while the plist
+   stays in `~/Library/LaunchAgents`):
+
+   ```bash
+   launchctl bootout gui/$(id -u)/com.user.clyde-reindex
+   ```
+
+   This runs hourly at :15; unlike `StartInterval`, a run missed during sleep fires once on wake.
+   launchd does not inherit your shell environment: if you set `XDG_CONFIG_HOME` or
+   `XDG_DATA_HOME` there, add them under `EnvironmentVariables` in the plist, or the job reads a
+   different config and catalog than your shell does.
+
+   Each run reindexes, stages dormant transcripts, and prices the new rows, so `staged/` keeps
+   growing: nothing prunes it. An incremental pass takes about 90 seconds on a 262k-transcript
+   catalog even when little changed. `clyde doctor` looks only for the systemd units, so a launchd
+   agent does not satisfy its timer check.
 2. **Re-run `report collect` for any window whose artifact predates this behavior.** Older artifacts
    silently omitted archived sessions and carry no marker saying so, so a `report merge` mixing old
    and new artifacts understates by whatever the old one dropped. Re-collecting is cheap: it reads

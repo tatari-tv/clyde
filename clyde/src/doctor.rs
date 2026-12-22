@@ -2,7 +2,8 @@
 //! clyde data/config/cache locations, what each integration currently points at, and the permit
 //! events-DB presence + row count. Exits NON-ZERO while any integration still resolves to an old
 //! binary name (`klod`/`ccu`/`claude-permit`) or any tool's state still lives only at a legacy
-//! path -- so a missed `bootstrap` step fails loud.
+//! path -- so a missed `bootstrap` step fails loud. Also lists every external binary a subcommand
+//! shells out to, with install status; a missing tool is informational and never fails the exit.
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,7 @@ use eyre::{Context, Result};
 use log::debug;
 
 use crate::bootstrap::Paths;
+use crate::retention::{DEFAULT_CLEANUP_PERIOD_DAYS, RECOMMENDED_CLEANUP_PERIOD_DAYS, Retention};
 
 /// Entry point for `clyde doctor`. Returns the intended process exit code (0 healthy, 1 if any
 /// legacy target/state remains).
@@ -28,7 +30,8 @@ use crate::bootstrap::Paths;
 pub fn run(db_path: &Path) -> Result<i32> {
     debug!("doctor::run: db={}", db_path.display());
     let paths = Paths::from_env()?;
-    let report = diagnose(&paths)?;
+    let (projects, discovery) = retention_project_dirs(db_path);
+    let report = diagnose(&paths, &projects, discovery)?;
     print_report(&paths, &report, &reposlugs_ptns_line());
     // Config and catalog are both best-effort here. `doctor` exists to tell an operator what is
     // wrong, so it must still print everything it CAN when one source is unreadable, and say which
@@ -38,7 +41,19 @@ pub fn run(db_path: &Path) -> Result<i32> {
         Ok(None) => println!("\n  {} no catalog at {}", "attribution:".bold(), db_path.display()),
         Err(e) => println!("\n  {} could not read the catalog: {e}", "attribution:".red()),
     }
+    println!("\n{}", common::required_tools_help(&required_tools()));
     Ok(if report.healthy() { 0 } else { 1 })
+}
+
+/// Every subcommand's external binaries, in the order `clyde --help` lists the subcommands.
+fn required_tools() -> Vec<common::Tool> {
+    [
+        crate::resume::TOOLS,
+        report::TOOLS,
+        permit::APPLY_TOOLS,
+        crate::bootstrap::TOOLS,
+    ]
+    .concat()
 }
 
 /// The `reposlugs-ptns:` line for the paths block: the configured patterns, normalized (lowercased,
@@ -461,6 +476,24 @@ pub struct Report {
     /// `claude-report/logs/`). Purely informational: logs are disposable diagnostics, so this
     /// does NOT feed [`Report::healthy`] the way `legacy_state` does.
     pub legacy_log_dirs: Vec<PathBuf>,
+    /// Claude Code's effective `cleanupPeriodDays`: how long it keeps the JSONL transcripts the
+    /// catalog is built from. Warn-only (does NOT feed [`Report::healthy`]): a short window is a
+    /// policy choice, not a broken install, but every session it reaps before staging is lost.
+    pub transcript_retention: Retention,
+    /// Why the project dirs behind that window could not all be gathered, if any. Kept apart from
+    /// `transcript_retention` because it is a clyde failure, not a Claude settings file to edit, and
+    /// it changes what staging does (see [`staging_line`]).
+    pub retention_discovery: Option<Discovery>,
+}
+
+/// A failure gathering the project dirs whose settings feed the retention window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Discovery {
+    /// `clyde.yml` does not load. `reindex` and `session stage` load it first and fail, so no
+    /// staging runs at all until it is fixed.
+    Config(String),
+    /// The catalog cannot be read. Staging runs, but on the 7d fallback.
+    Catalog(String),
 }
 
 impl Report {
@@ -484,8 +517,38 @@ impl Report {
     }
 }
 
+/// The project dirs whose settings feed the retention window, gathered exactly as staging gathers
+/// them ([`crate::retention::project_dirs`]), plus why any source could not be read. A failed
+/// source never fakes a Claude settings file: the window is still resolved from what could be read,
+/// and the failure rides beside it. A config failure dominates, since it stops staging outright.
+fn retention_project_dirs(db_path: &Path) -> (Vec<PathBuf>, Option<Discovery>) {
+    let (repo_roots, config_failure) = match common::config::load() {
+        Ok(cfg) => (cfg.repo_roots().to_vec(), None),
+        Err(e) => (Vec::new(), Some(Discovery::Config(e.to_string()))),
+    };
+    let (dirs, catalog_failure) = catalog_project_dirs(db_path, &repo_roots);
+    (dirs, config_failure.or(catalog_failure))
+}
+
+/// The catalog's project dirs plus the clones under `repo_roots`. A missing catalog is never
+/// created here (`doctor` is read-only) and lists the clones alone; an unreadable one lists the
+/// clones and names the catalog.
+fn catalog_project_dirs(db_path: &Path, repo_roots: &[PathBuf]) -> (Vec<PathBuf>, Option<Discovery>) {
+    let clones = || crate::retention::settings_dirs(crate::retention::clone_dirs(repo_roots));
+    if !db_path.exists() {
+        return (clones(), None);
+    }
+    match sessions::Db::open_at(db_path).and_then(|db| crate::retention::project_dirs(&db, repo_roots)) {
+        Ok(dirs) => (dirs, None),
+        Err(e) => (
+            clones(),
+            Some(Discovery::Catalog(format!("{}: {e}", db_path.display()))),
+        ),
+    }
+}
+
 /// Compute the health picture from the filesystem under `paths`. Pure read-only (no systemctl).
-pub fn diagnose(paths: &Paths) -> Result<Report> {
+pub fn diagnose(paths: &Paths, projects: &[PathBuf], retention_discovery: Option<Discovery>) -> Result<Report> {
     let statusline = statusline_target(paths);
     let hook_global = hook_target(&paths.home.join(".claude").join("settings.json"));
     let hook_local = hook_target(&paths.home.join(".claude").join("settings.local.json"));
@@ -542,6 +605,7 @@ pub fn diagnose(paths: &Paths) -> Result<Report> {
     }
 
     let (log_locations, legacy_log_dirs) = log_state(paths);
+    let transcript_retention = crate::retention::effective(Some(&paths.home), projects);
 
     Ok(Report {
         statusline,
@@ -557,6 +621,8 @@ pub fn diagnose(paths: &Paths) -> Result<Report> {
         legacy_state,
         log_locations,
         legacy_log_dirs,
+        transcript_retention,
+        retention_discovery,
     })
 }
 
@@ -767,6 +833,7 @@ fn print_report(paths: &Paths, report: &Report, reposlugs_ptns: &str) {
             "note:".yellow()
         );
     }
+    print_retention(&report.transcript_retention, report.retention_discovery.as_ref());
     match (report.events_db_at_clyde, report.events_db_rows) {
         (true, Some(n)) => println!("  events DB:     {} ({} rows)", "clyde".green(), n),
         (true, None) => println!("  events DB:     {} (row count unavailable)", "clyde".green()),
@@ -816,6 +883,67 @@ fn print_report(paths: &Paths, report: &Report, reposlugs_ptns: &str) {
         );
     } else {
         println!("{}", "✗ legacy targets/state remain: run `clyde bootstrap`".red());
+    }
+}
+
+fn print_retention(retention: &Retention, discovery: Option<&Discovery>) {
+    let value = match retention {
+        Retention::Set { days, file } => format!("{days}d ({})", file.display()),
+        Retention::Default => format!("{DEFAULT_CLEANUP_PERIOD_DAYS}d (Claude Code default; not set)"),
+        Retention::Invalid { raw, file } => format!("{} ({})", format!("invalid: {raw}").red(), file.display()),
+        Retention::Unreadable { file, reason } => {
+            format!(
+                "{} ({})",
+                format!("unknown, unreadable: {reason}").red(),
+                file.display()
+            )
+        }
+    };
+    println!("  transcripts:   kept {value}");
+    println!("  staging:       {}", staging_line(retention, discovery));
+    if retention.needs_warning() {
+        // Point at the file that WON, not always the user file: editing ~/.claude/settings.json
+        // does nothing when a managed file sets the key.
+        let target = match retention {
+            Retention::Set { file, .. } | Retention::Invalid { file, .. } | Retention::Unreadable { file, .. } => {
+                file.display().to_string()
+            }
+            Retention::Default => "~/.claude/settings.json".to_string(),
+        };
+        // Warn-only, same reasoning as the reindex timer note: a policy choice, never an exit-1.
+        println!(
+            "    {} Claude Code deletes JSONL transcripts after `cleanupPeriodDays`, and a session \
+             reaped before it is staged is lost. Set `\"cleanupPeriodDays\": \
+             {RECOMMENDED_CLEANUP_PERIOD_DAYS}` in {target}.",
+            "warn:".yellow()
+        );
+    }
+}
+
+/// What staging actually does, given the window and any discovery failure. Mirrors
+/// `staging_cutoff` and the commands that call it: a config that does not load stops `reindex` and
+/// `session stage` before staging; an unreadable catalog stages on the readable window, at most 7d.
+fn staging_line(retention: &Retention, discovery: Option<&Discovery>) -> String {
+    match discovery {
+        Some(Discovery::Config(e)) => format!(
+            "{} clyde.yml does not load ({e}); `clyde session reindex` and `clyde session stage` fail until it is fixed",
+            "not running:".red()
+        ),
+        Some(Discovery::Catalog(e)) => format!(
+            "after {}d idle (catalog unreadable, so at most {}d: {e})",
+            retention.catalog_unreadable_stage_after_days(),
+            crate::retention::FALLBACK_STAGE_AFTER_DAYS
+        ),
+        None => {
+            let basis = match retention.days() {
+                Some(_) => format!(
+                    "`cleanupPeriodDays` less {}d, at least 1d",
+                    crate::retention::STAGE_MARGIN_DAYS
+                ),
+                None => "fallback: retention unknown".to_string(),
+            };
+            format!("after {}d idle ({basis})", retention.stage_after_days())
+        }
     }
 }
 

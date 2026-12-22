@@ -163,7 +163,7 @@ fn resume_parses_bare_id() {
         Command::Sessions {
             command: SessionsCommand::Resume(args),
         } => {
-            assert_eq!(args.id, "3bc0a20d");
+            assert_eq!(args.query, vec!["3bc0a20d".to_string()]);
             assert!(!args.no_reindex);
             assert!(args.extra.is_empty(), "expected empty extra for bare resume");
         }
@@ -179,7 +179,7 @@ fn resume_extra_lands_after_double_dash() {
         Command::Sessions {
             command: SessionsCommand::Resume(args),
         } => {
-            assert_eq!(args.id, "3bc0a20d");
+            assert_eq!(args.query, vec!["3bc0a20d".to_string()]);
             assert_eq!(args.extra, vec!["--model".to_string(), "opus".to_string()]);
         }
         _ => panic!("expected resume"),
@@ -194,11 +194,61 @@ fn resume_no_reindex_flag_parses() {
         Command::Sessions {
             command: SessionsCommand::Resume(args),
         } => {
-            assert_eq!(args.id, "3bc0a20d");
+            assert_eq!(args.query, vec!["3bc0a20d".to_string()]);
             assert!(args.no_reindex);
             assert!(args.extra.is_empty());
         }
         _ => panic!("expected resume"),
+    }
+}
+
+#[test]
+fn resume_parses_multi_word_query_with_extra() {
+    // Search terms are positional words; everything after `--` is claude passthrough.
+    let cli = Cli::try_parse_from([
+        "clyde",
+        "session",
+        "resume",
+        "marquee",
+        "security",
+        "--no-reindex",
+        "audit",
+        "--",
+        "--model",
+        "opus",
+    ])
+    .unwrap();
+    match cli.command {
+        Command::Sessions {
+            command: SessionsCommand::Resume(args),
+        } => {
+            assert_eq!(args.query, vec!["marquee", "security", "audit"]);
+            assert!(args.no_reindex);
+            assert_eq!(args.extra, vec!["--model".to_string(), "opus".to_string()]);
+        }
+        _ => panic!("expected resume"),
+    }
+}
+
+#[test]
+fn resume_accepts_no_query_with_and_without_passthrough() {
+    // No query opens the recent-sessions picker; passthrough alone is still not a query.
+    for (argv, extra) in [
+        (vec!["clyde", "session", "resume"], vec![]),
+        (
+            vec!["clyde", "session", "resume", "--", "--model", "opus"],
+            vec!["--model".to_string(), "opus".to_string()],
+        ),
+    ] {
+        match Cli::try_parse_from(&argv).unwrap().command {
+            Command::Sessions {
+                command: SessionsCommand::Resume(args),
+            } => {
+                assert!(args.query.is_empty(), "{argv:?}");
+                assert_eq!(args.extra, extra, "{argv:?}");
+            }
+            _ => panic!("expected resume"),
+        }
     }
 }
 
@@ -248,5 +298,16 @@ fn help_target_is_none_for_non_help_and_keeps_terms_in_the_path() {
     assert_eq!(
         help_target(&argv(&["session", "search", "report", "--help"])),
         path(&["session", "search", "report"])
+    );
+}
+
+#[test]
+fn version_is_v_plus_the_build_version() {
+    use clap::CommandFactory;
+    let version = Cli::command().get_version().unwrap().to_string();
+    assert_eq!(version, env!("BUILD_VERSION"));
+    assert!(
+        version.starts_with('v'),
+        "BUILD_VERSION carries the v prefix: {version}"
     );
 }

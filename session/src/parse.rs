@@ -35,7 +35,14 @@ use crate::model::{Message, ParsedSession, Role, SessionFile, SessionFileKind};
 /// Bumping here re-offers those rows to the same narrow backfill, which is the whole point of versioning
 /// the parse rather than the schema: no migration, no re-read of any transcript beyond the parse the
 /// reindex already does, and it self-drains.
-pub const PARSE_VERSION: i64 = 2;
+///
+/// v3 re-derives `first_prompt` and the stored body search row. A subagent hand-back's text now comes
+/// from the record's `origin` (`user_text`), not from `message.content`, which wraps the report in
+/// harness boilerplate; and a peer record no longer sets `first_prompt` at all. Every row indexed
+/// under v2 carries the wrapped text in `sessions_body_fts` (81 live wrapped `first_prompt`s on
+/// ripr), and the body search row is stored, not live-parsed, so only a re-offer cleans it. The
+/// backfill rebuilds the body row inline and writes `first_prompt` through the same narrow write.
+pub const PARSE_VERSION: i64 = 3;
 
 /// Cap on the stored first-prompt (some first prompts paste whole files).
 const MAX_FIRST_PROMPT_CHARS: usize = 2_000;
@@ -292,9 +299,13 @@ fn ingest_file_messages(
         };
         let message = match v.get("type").and_then(Value::as_str) {
             Some("user") => {
-                let text = extract_text(v.get("message").and_then(|m| m.get("content")));
+                let UserText { text, peer } = user_text(&v);
                 let trimmed = text.trim();
-                if is_command_noise(trimmed) {
+                if peer {
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                } else if is_command_noise(trimmed) {
                     continue;
                 }
                 Message {
@@ -454,16 +465,24 @@ impl Acc {
             }
             Some("user") => {
                 self.n_msgs += 1;
-                let text = extract_text(v.get("message").and_then(|m| m.get("content")));
+                let UserText { text, peer } = user_text(v);
                 let trimmed = text.trim();
-                if let Some(cmd) = extract_command_name(trimmed) {
-                    self.command_name = Some(cmd); // last meaningful command wins
-                }
-                if !is_command_noise(trimmed) {
-                    if self.first_prompt.is_none() {
-                        self.first_prompt = Some(cap_chars(trimmed, MAX_FIRST_PROMPT_CHARS));
+                if peer {
+                    // A peer record is never a human prompt: it feeds the body, not first_prompt or
+                    // command_name, and its text is not subject to the command-noise filter.
+                    if !trimmed.is_empty() {
+                        self.append_body(trimmed);
                     }
-                    self.append_body(trimmed);
+                } else {
+                    if let Some(cmd) = extract_command_name(trimmed) {
+                        self.command_name = Some(cmd); // last meaningful command wins
+                    }
+                    if !is_command_noise(trimmed) {
+                        if self.first_prompt.is_none() {
+                            self.first_prompt = Some(cap_chars(trimmed, MAX_FIRST_PROMPT_CHARS));
+                        }
+                        self.append_body(trimmed);
+                    }
                 }
             }
             Some("assistant") => {
@@ -539,6 +558,65 @@ fn file_mtime(path: &Path) -> Option<DateTime<Utc>> {
 
 fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
+}
+
+/// The text of one `type:"user"` record, plus whether it came from a peer (agent-to-agent) record.
+struct UserText {
+    text: String,
+    peer: bool,
+}
+
+/// Prefix of the one-line frame the harness puts before a hand-back report in `origin.body`.
+const HANDBACK_FRAME_PREFIX: &str = "[Subagent hand-back]";
+
+/// Decide a user record's text. Peer records carry the clean text in `origin` (the `message.content`
+/// copy is wrapped in harness boilerplate); everything else reads `message.content` exactly as before.
+fn user_text(v: &Value) -> UserText {
+    let content_text = || extract_text(v.get("message").and_then(|m| m.get("content")));
+    let origin = v.get("origin");
+    if origin.and_then(|o| o.get("kind")).and_then(Value::as_str) != Some("peer") {
+        return UserText {
+            text: content_text(),
+            peer: false,
+        };
+    }
+    let origin = origin.and_then(Value::as_object);
+    let field = |name: &str| origin.and_then(|o| o.get(name)).and_then(Value::as_str);
+    let text = if origin.and_then(|o| o.get("handback")).and_then(Value::as_bool) == Some(true) {
+        if let Some(report) = field("handbackReportText") {
+            Some(report.to_string())
+        } else {
+            field("body").map(|body| strip_handback_frame(body).unwrap_or_else(|| body.to_string()))
+        }
+    } else {
+        field("body").map(str::to_string)
+    };
+    UserText {
+        text: text.unwrap_or_else(content_text),
+        peer: true,
+    }
+}
+
+/// Derive the report from a hand-back `origin.body`: drop the frame line (line 1, or line 2 after a
+/// `SECURITY WARNING:` line, which the harness indents) and everything above it, then strip one
+/// two-space indent per line. `None` when no frame line is found, so a line 1 holding anything else
+/// is never dropped.
+fn strip_handback_frame(body: &str) -> Option<String> {
+    let lines: Vec<&str> = body.lines().collect();
+    let frame = match lines.as_slice() {
+        [first, ..] if first.starts_with(HANDBACK_FRAME_PREFIX) => 0,
+        [first, second, ..]
+            if first.trim_start().starts_with("SECURITY WARNING:") && second.starts_with(HANDBACK_FRAME_PREFIX) =>
+        {
+            1
+        }
+        _ => return None,
+    };
+    let report: Vec<&str> = lines[frame + 1..]
+        .iter()
+        .map(|l| l.strip_prefix("  ").unwrap_or(l))
+        .collect();
+    Some(report.join("\n"))
 }
 
 fn extract_text(content: Option<&Value>) -> String {

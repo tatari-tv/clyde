@@ -10,19 +10,19 @@
 //!   and the rows sum those integer parts ([`partition_rows`]), so they equal the headline exactly.
 //! - `by-skill` and `by-mcp` are attribution TAGS, not a partition: a dollar can carry no skill tag
 //!   or several, and they keep the catalog's embedded prices. They cannot sum to anything, so they
-//!   go through [`workload_rows`] untouched and carry a [`coverage_note`] instead.
+//!   go through [`call_rows`] untouched, joined to their call counts, and carry a [`coverage_note`].
 //!
 //! Split out of `render.rs` for file-size discipline, along the seam that was already there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use efficiency::{RawCounters, WorkloadCost, finalize};
+use efficiency::{McpCalls, RawCounters, WorkloadCost, finalize};
 use log::debug;
 
-use super::{EfficiencyView, WorkloadRow};
+use super::{CallCounts, CallRow, EfficiencyView};
 use crate::cents;
-use crate::fmt::{format_tokens_human, format_usd};
-use crate::report::{MAIN_SESSION_BUCKET, Report, SessionEntry};
+use crate::fmt::{format_duration_ms, format_int, format_tokens_human, format_usd};
+use crate::report::{MAIN_SESSION_BUCKET, Report, SessionEntry, UNKNOWN_AGENT_TYPE, subagent_has_tokens};
 
 /// Build the report-wide [`EfficiencyView`] from the collected sessions' curated signals + raw
 /// passthrough (design Phase 5). The two ratios `totals` already carries authoritatively
@@ -43,6 +43,10 @@ pub(super) fn build_efficiency_view(report: &Report) -> EfficiencyView {
     let mut agent: BTreeMap<String, AgentCents> = BTreeMap::new();
     let mut by_skill: BTreeMap<String, WorkloadCost> = BTreeMap::new();
     let mut by_mcp: BTreeMap<String, WorkloadCost> = BTreeMap::new();
+    let skill_rows = tally_calls(report, |e| &e.by_skill, |e| e.skill_calls.as_ref().map(skill_call_map));
+    let mcp_rows = tally_calls(report, |e| &e.by_mcp, |e| e.mcp_calls.clone());
+    let counted = report.sessions.values().filter(|e| e.skill_calls.is_some()).count();
+    let total = report.sessions.len();
     let mut interrupts: u64 = 0;
     let mut compactions: u64 = 0;
     for entry in report.sessions.values() {
@@ -53,11 +57,16 @@ pub(super) fn build_efficiency_view(report: &Report) -> EfficiencyView {
             let row = agent.entry(name).or_default();
             row.tokens += tokens;
             row.cents += cents;
+            row.sessions += 1;
+        }
+        for (name, spawns) in session_agent_spawns(entry) {
+            agent.entry(name).or_default().spawns += spawns;
         }
         merge_workload(&mut by_skill, &entry.by_skill);
         merge_workload(&mut by_mcp, &entry.by_mcp);
     }
     let grand_signals = finalize(grand);
+    let agent_calls: u64 = agent.values().map(|a| a.spawns).sum();
     let skill_covered: f64 = by_skill.values().map(|w| w.cost_usd).sum();
     let mcp_covered: f64 = by_mcp.values().map(|w| w.cost_usd).sum();
     let view = EfficiencyView {
@@ -68,13 +77,17 @@ pub(super) fn build_efficiency_view(report: &Report) -> EfficiencyView {
         compactions,
         // The declared partition: its rows must sum to the headline the prose states.
         agent_type_costs: partition_rows(agent),
-        by_skill: workload_rows(by_skill),
-        by_mcp: workload_rows(by_mcp),
+        by_skill: call_rows(skill_rows, counted > 0, false),
+        by_mcp: call_rows(mcp_rows, counted > 0, true),
         by_skill_coverage: coverage_note(skill_covered, report.totals.spend_usd),
         by_mcp_coverage: coverage_note(mcp_covered, report.totals.spend_usd),
+        call_captions: Vec::new(),
     };
+    let mut view = view;
+    let subagent_rows = report.sessions.iter().any(|(key, entry)| is_subagent_row(key, entry));
+    view.call_captions = call_captions(&view, counted, total, subagent_rows);
     debug!(
-        "render::build_efficiency_view: agent-types={} skills={} mcp-tools={} interrupts={} compactions={} skill-coverage={} mcp-coverage={}",
+        "render::build_efficiency_view: calls-counted={counted}/{total} agent-types={} agent-calls={agent_calls} skills={} mcp-tools={} interrupts={} compactions={} skill-coverage={} mcp-coverage={}",
         view.agent_type_costs.len(),
         view.by_skill.len(),
         view.by_mcp.len(),
@@ -84,6 +97,194 @@ pub(super) fn build_efficiency_view(report: &Report) -> EfficiencyView {
         view.by_mcp_coverage
     );
     view
+}
+
+/// Whether this session row is a `--no-rollup` subagent row: keyed `<sid>/<agent-id>` (or
+/// `<host>/<sid>/<agent-id>` once merged) and holding exactly one subagent whose `agent_id` is the
+/// key's last `/` segment. The key shape alone cannot say: `report merge` re-keys every rollup
+/// session `<host>/<sid>`, which also holds a `/`.
+///
+/// Contract limit: an agent id equal to a session id, or one containing `/`, would fool this (a
+/// false or missing `--no-rollup` caption). None exists in the corpus.
+pub(super) fn is_subagent_row(key: &str, entry: &SessionEntry) -> bool {
+    match entry.efficiency.subagents.as_slice() {
+        [only] => key.rsplit_once('/').is_some_and(|(_, last)| last == only.agent_id),
+        _ => false,
+    }
+}
+
+/// Everything the call join accumulates for one tag key across the report's sessions.
+#[derive(Debug, Default)]
+struct Tally {
+    tokens: u64,
+    spend: f64,
+    /// Spend from sessions that counted calls.
+    counted_spend: f64,
+    calls: McpCalls,
+    sessions: usize,
+    /// A session that contributed spend to this key did not count calls.
+    partial: bool,
+}
+
+fn skill_call_map(calls: &BTreeMap<String, u64>) -> BTreeMap<String, McpCalls> {
+    calls
+        .iter()
+        .map(|(k, n)| {
+            (
+                k.clone(),
+                McpCalls {
+                    calls: *n,
+                    ..McpCalls::default()
+                },
+            )
+        })
+        .collect()
+}
+
+/// Join one tag table's spend map to its calls map over every session, key by key. The row set is
+/// the union of both maps; Sessions is +1 per session whose spend or calls map holds the key.
+fn tally_calls(
+    report: &Report,
+    cost_of: impl Fn(&SessionEntry) -> &BTreeMap<String, WorkloadCost>,
+    calls_of: impl Fn(&SessionEntry) -> Option<BTreeMap<String, McpCalls>>,
+) -> BTreeMap<String, Tally> {
+    let mut rows: BTreeMap<String, Tally> = BTreeMap::new();
+    for entry in report.sessions.values() {
+        let cost = cost_of(entry);
+        let calls = calls_of(entry);
+        let counted = calls.is_some();
+        let keys: BTreeSet<&String> = cost.keys().chain(calls.iter().flat_map(|c| c.keys())).collect();
+        for key in keys {
+            let row = rows.entry(key.clone()).or_default();
+            row.sessions += 1;
+            if let Some(wc) = cost.get(key) {
+                row.tokens += wc.tokens;
+                row.spend += wc.cost_usd;
+                if counted {
+                    row.counted_spend += wc.cost_usd;
+                } else {
+                    row.partial = true;
+                }
+            }
+            if let Some(c) = calls.as_ref().and_then(|m| m.get(key)) {
+                row.calls.calls += c.calls;
+                row.calls.timed += c.timed;
+                row.calls.total_ms += c.total_ms;
+            }
+        }
+    }
+    rows
+}
+
+/// Split an MCP key `server__tool` on its first `__`. A key with no `__` (written before servers
+/// were part of the key) has server `_unknown` and keeps the whole key as its tool.
+fn split_mcp_key(key: &str) -> (&str, &str) {
+    key.split_once("__").unwrap_or(("_unknown", key))
+}
+
+/// The display rows for one tag table, spend descending, name ascending on a tie. `with_calls` is
+/// false when no session counted calls: the call cells are then absent rather than a wall of `n/a`.
+///
+/// A PARTIAL row (some contributing session did not count calls) marks its Calls with `†`, and
+/// shows `n/a` rather than `0` when no counted call backs it: an uncounted session's zero is not a
+/// measurement. $/call divides counted-session spend only.
+fn call_rows(map: BTreeMap<String, Tally>, with_calls: bool, mcp: bool) -> Vec<CallRow> {
+    let mut rows: Vec<(String, Tally)> = map.into_iter().collect();
+    rows.sort_by(|a, b| {
+        b.1.spend
+            .partial_cmp(&a.1.spend)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    rows.into_iter()
+        .map(|(key, t)| {
+            let (server, name) = if mcp {
+                let (server, tool) = split_mcp_key(&key);
+                (Some(server.to_string()), tool.to_string())
+            } else {
+                (None, key.clone())
+            };
+            let mut row = CallRow {
+                name,
+                server,
+                calls: None,
+                sessions: None,
+                tokens_human: format_tokens_human(t.tokens),
+                spend: format_usd(t.spend),
+                per_call: None,
+                time: None,
+                avg: None,
+                counts: None,
+            };
+            if !with_calls {
+                return row;
+            }
+            let none_counted = t.partial && t.calls.calls == 0;
+            row.calls = Some(if none_counted {
+                "n/a".to_string()
+            } else if t.partial {
+                format!("{}†", format_int(t.calls.calls))
+            } else {
+                format_int(t.calls.calls)
+            });
+            row.sessions = Some(format_int(t.sessions as u64));
+            row.per_call = Some(if t.calls.calls == 0 {
+                "n/a".to_string()
+            } else {
+                format_usd(t.counted_spend / t.calls.calls as f64)
+            });
+            if mcp {
+                row.time = Some(if none_counted {
+                    "n/a".to_string()
+                } else {
+                    format_duration_ms(t.calls.total_ms)
+                });
+                row.avg = Some(
+                    t.calls
+                        .total_ms
+                        .checked_div(t.calls.timed)
+                        .map_or_else(|| "n/a".to_string(), format_duration_ms),
+                );
+            }
+            row.counts = Some(CallCounts {
+                calls: t.calls.calls,
+                spend: t.spend,
+                counted_spend: t.counted_spend,
+                partial: t.partial,
+            });
+            row
+        })
+        .collect()
+}
+
+/// The captions under the call columns: the `†` meaning once, only when some row carries it, how
+/// many sessions counted calls, only when not all did, and, on a `--no-rollup` report (one holding
+/// subagent rows) with counted skill calls, why a subagent's inherited skill tag shows tokens with 0
+/// calls.
+fn call_captions(view: &EfficiencyView, counted: usize, total: usize, subagent_rows: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let partial = view
+        .by_skill
+        .iter()
+        .chain(&view.by_mcp)
+        .any(|r| r.counts.is_some_and(|c| c.partial));
+    if partial {
+        out.push("† includes sessions recorded before call counting".to_string());
+    }
+    if subagent_rows && counted > 0 && !view.by_skill.is_empty() {
+        out.push(
+            "Under --no-rollup, a subagent that inherited its parent's skill tag shows that skill's tokens with 0 calls"
+                .to_string(),
+        );
+    }
+    if counted < total {
+        out.push(format!(
+            "Calls counted on {} of {} sessions",
+            format_int(counted as u64),
+            format_int(total as u64)
+        ));
+    }
+    out
 }
 
 /// The `by-skill` / `by-mcp` coverage statement (design Phase 5): how much of `totals.spend` a TAG
@@ -124,41 +325,28 @@ fn merge_workload(base: &mut BTreeMap<String, WorkloadCost>, add: &BTreeMap<Stri
     }
 }
 
-/// Convert an accumulated `WorkloadCost` map into pre-formatted display rows, pre-sorted by spend
-/// descending (ties broken by name for determinism) so the model copies the order, never re-sorts.
-///
-/// For `by-skill` / `by-mcp`, which the design states are attribution tags and not a partition (a
-/// dollar can carry no skill tag or several). The one map that IS a declared partition goes through
-/// [`partition_rows`] instead.
-pub(super) fn workload_rows(map: BTreeMap<String, WorkloadCost>) -> Vec<WorkloadRow> {
-    sorted_workload(map)
-        .into_iter()
-        .map(|(name, wc)| WorkloadRow {
-            name,
-            tokens_human: format_tokens_human(wc.tokens),
-            spend: format_usd(wc.cost_usd),
-        })
-        .collect()
-}
-
-/// Sort an accumulated workload map into display order: spend descending, name ascending on a tie.
-/// The agent-type partition sorts the same way on its cents ([`partition_rows`]).
-fn sorted_workload(map: BTreeMap<String, WorkloadCost>) -> Vec<(String, WorkloadCost)> {
-    let mut rows: Vec<(String, WorkloadCost)> = map.into_iter().collect();
-    rows.sort_by(|a, b| {
-        b.1.cost_usd
-            .partial_cmp(&a.1.cost_usd)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    rows
-}
-
-/// One agent type's accumulated tokens and whole cents across the window.
+/// One agent type's accumulated tokens, whole cents, spawns and sessions across the window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct AgentCents {
     pub(super) tokens: u64,
     pub(super) cents: i64,
+    /// Subagents of this type that spent tokens: the Calls cell. Always 0 on `(main-session)`.
+    pub(super) spawns: u64,
+    /// Report rows holding this bucket. Under `--no-rollup` a subagent type's sessions equal its
+    /// spawns, since each subagent is its own row.
+    pub(super) sessions: usize,
+}
+
+/// ONE session's calls per agent type: its subagents that spent tokens ([`subagent_has_tokens`],
+/// the rule that gives a type its cost bucket), an untyped one under [`UNKNOWN_AGENT_TYPE`], so a
+/// type with calls is a type with a cost row. A resumed agent is one entry, so it counts once.
+pub(super) fn session_agent_spawns(entry: &SessionEntry) -> BTreeMap<String, u64> {
+    let mut spawns: BTreeMap<String, u64> = BTreeMap::new();
+    for sub in entry.efficiency.subagents.iter().filter(|s| subagent_has_tokens(s)) {
+        let key = sub.agent_type.as_deref().unwrap_or(UNKNOWN_AGENT_TYPE);
+        *spawns.entry(key.to_string()).or_default() += 1;
+    }
+    spawns
 }
 
 /// Split ONE session's spend cents across its agent-type buckets, by largest remainder in
@@ -208,15 +396,41 @@ pub(super) fn session_agent_cents(entry: &SessionEntry) -> Vec<(String, u64, i64
 /// Each row is a sum of per-session integer cents ([`session_agent_cents`]), so the rows add up to
 /// the sum of session cents, which IS the headline, with no display-time reallocation. Rows sort by
 /// cents descending, name ascending on a tie.
-pub(super) fn partition_rows(map: BTreeMap<String, AgentCents>) -> Vec<WorkloadRow> {
+///
+/// Calls are the type's spawns and $/call divides the row's DOLLARS by them (never raw cents, which
+/// would put the figure off by 100x). `(main-session)` is not a spawn: its Calls and $/call are
+/// `n/a`, never `0`, and it carries no [`CallCounts`], so no chart draws it. It is keyed on
+/// [`MAIN_SESSION_BUCKET`], not on zero spawns.
+pub(super) fn partition_rows(map: BTreeMap<String, AgentCents>) -> Vec<CallRow> {
     debug!("render::partition_rows: buckets={}", map.len());
     let mut rows: Vec<(String, AgentCents)> = map.into_iter().collect();
     rows.sort_by(|a, b| b.1.cents.cmp(&a.1.cents).then_with(|| a.0.cmp(&b.0)));
     rows.into_iter()
-        .map(|(name, a)| WorkloadRow {
-            name,
-            tokens_human: format_tokens_human(a.tokens),
-            spend: format_usd(cents::to_dollars(a.cents)),
+        .map(|(name, a)| {
+            let dollars = cents::to_dollars(a.cents);
+            let main = name == MAIN_SESSION_BUCKET;
+            let per_call = if main || a.spawns == 0 {
+                "n/a".to_string()
+            } else {
+                format_usd(dollars / a.spawns as f64)
+            };
+            CallRow {
+                calls: Some(if main { "n/a".to_string() } else { format_int(a.spawns) }),
+                sessions: Some(format_int(a.sessions as u64)),
+                tokens_human: format_tokens_human(a.tokens),
+                spend: format_usd(dollars),
+                per_call: Some(per_call),
+                server: None,
+                time: None,
+                avg: None,
+                counts: (!main).then_some(CallCounts {
+                    calls: a.spawns,
+                    spend: dollars,
+                    counted_spend: dollars,
+                    partial: false,
+                }),
+                name,
+            }
         })
         .collect()
 }

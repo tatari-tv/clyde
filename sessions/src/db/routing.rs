@@ -54,7 +54,18 @@ impl Db {
     /// Never CLEARS. A later successful probe does not erase the record, which is the entire point:
     /// the leak is precisely "an earlier failure followed by a later success". Only
     /// [`Self::clear_probe`] clears, and only for explicitly named sessions.
-    pub fn record_probe(&self, session_id: &str, outcome: &ProbeOutcome, now: DateTime<Utc>) -> Result<bool> {
+    ///
+    /// `if_cwd`: the cwd the repo chain probed. `Some` writes only while the row's `cwd` still IS
+    /// that value, so a chain that read the row before a `clyde session move` committed cannot
+    /// write facts about the OLD cwd onto the moved row (0 rows, skipped; the next pass resolves
+    /// against the current cwd). `None` writes unconditionally, for callers with no stale snapshot.
+    pub fn record_probe(
+        &self,
+        session_id: &str,
+        if_cwd: Option<&str>,
+        outcome: &ProbeOutcome,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
         if !outcome.is_conclusive_negative() {
             debug!(
                 "Db::record_probe: session_id={session_id} outcome={} is not conclusive; recording nothing",
@@ -71,9 +82,11 @@ impl Db {
         // trigger every pass, forcing every `session export --cursor` consumer to re-fetch the whole
         // catalog forever.
         let n = self.conn.execute(
-            "UPDATE sessions SET repo_probe = ?2 WHERE session_id = ?1 AND repo_probe IS NULL",
-            params![session_id, stamp],
+            "UPDATE sessions SET repo_probe = ?2 WHERE session_id = ?1 AND repo_probe IS NULL \
+             AND (?3 IS NULL OR cwd IS ?3)",
+            params![session_id, stamp, if_cwd],
         )?;
+        debug!("Db::record_probe: session_id={session_id} written={}", n > 0);
         Ok(n > 0)
     }
 
@@ -95,13 +108,20 @@ impl Db {
     /// ends up with the OLD slug and the NEW host, and the git-origin arm would grant Work on that
     /// mismatched pair. The no-change guard covers both columns: a re-point between two `github.com`
     /// repos changes only the slug, and a host-only guard would never write it.
-    pub fn record_repo_host(&self, session_id: &str, host: &str, slug: &str) -> Result<bool> {
+    ///
+    /// `if_cwd`: the cwd the repo chain probed. `Some` writes only while the row's `cwd` still IS
+    /// that value, so a chain that read the row before a `clyde session move` committed cannot
+    /// write facts about the OLD cwd onto the moved row (0 rows, skipped; the next pass resolves
+    /// against the current cwd). `None` writes unconditionally, for callers with no stale snapshot.
+    pub fn record_repo_host(&self, session_id: &str, if_cwd: Option<&str>, host: &str, slug: &str) -> Result<bool> {
         debug!("Db::record_repo_host: session_id={session_id} host={host} slug={slug}");
         let n = self.conn.execute(
             "UPDATE sessions SET repo_host = ?2, repo_host_slug = ?3 \
-             WHERE session_id = ?1 AND (repo_host IS NOT ?2 OR repo_host_slug IS NOT ?3)",
-            params![session_id, host, slug],
+             WHERE session_id = ?1 AND (repo_host IS NOT ?2 OR repo_host_slug IS NOT ?3) \
+             AND (?4 IS NULL OR cwd IS ?4)",
+            params![session_id, host, slug, if_cwd],
         )?;
+        debug!("Db::record_repo_host: session_id={session_id} written={}", n > 0);
         Ok(n > 0)
     }
 
@@ -109,12 +129,22 @@ impl Db {
     /// [`common::repo::UNPARSEABLE_ORIGIN_SLUG`], which never equals a stored `repo`, so the host/slug
     /// pairing refuses Work. `repo_host` is left as is; the pairing refuses before the host is read,
     /// including on a pre-v13 row whose host is NULL. Guarded against a no-change write.
-    pub fn record_unparseable_origin(&self, session_id: &str) -> Result<bool> {
+    ///
+    /// `if_cwd`: the cwd the repo chain probed. `Some` writes only while the row's `cwd` still IS
+    /// that value, so a chain that read the row before a `clyde session move` committed cannot
+    /// write facts about the OLD cwd onto the moved row (0 rows, skipped; the next pass resolves
+    /// against the current cwd). `None` writes unconditionally, for callers with no stale snapshot.
+    pub fn record_unparseable_origin(&self, session_id: &str, if_cwd: Option<&str>) -> Result<bool> {
         debug!("Db::record_unparseable_origin: session_id={session_id}");
         let n = self.conn.execute(
-            "UPDATE sessions SET repo_host_slug = ?2 WHERE session_id = ?1 AND repo_host_slug IS NOT ?2",
-            params![session_id, common::repo::UNPARSEABLE_ORIGIN_SLUG],
+            "UPDATE sessions SET repo_host_slug = ?2 WHERE session_id = ?1 AND repo_host_slug IS NOT ?2 \
+             AND (?3 IS NULL OR cwd IS ?3)",
+            params![session_id, common::repo::UNPARSEABLE_ORIGIN_SLUG, if_cwd],
         )?;
+        debug!(
+            "Db::record_unparseable_origin: session_id={session_id} written={}",
+            n > 0
+        );
         Ok(n > 0)
     }
 

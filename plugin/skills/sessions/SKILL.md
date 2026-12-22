@@ -58,8 +58,26 @@ launches a fresh interactive Claude Code session and hands you the prompt.
   explicit request to reopen. To forward flags to `claude`, separate with `--`:
   `clyde session resume <id> -- --model opus`.
 
+`resume` also takes search terms (`clyde session resume <query...>`): a single
+unique id or id prefix resolves directly, anything else runs a search. One hit
+resumes it, several open an fzf picker, and several with no TTY print the hits
+and exit 1. With no query it opens the picker over the most recent sessions.
+**An agent never calls `resume` with free text or no query**: with no TTY,
+several hits exit 1, and one hit execs an interactive `claude` that takes over
+the terminal. Find the id with `search` or `sessions_search`, then act on it.
+
 These are two different jobs. Never route a "read this session" request through
 `resume`.
+
+## `move` is CLI-only
+
+`clyde session move <id> --to <dir>` relocates a session to another project
+directory. It is a mutating verb, so it exists only on the CLI: the MCP server
+stays read-only and has no move tool. Run it only on an explicit request to
+move a session, and pass the session id: search terms never select a session
+for a move, and without a TTY they print the candidates and exit 1. Every
+refusal (live session, occupied destination, cross work/personal scope, a
+target whose scope is still provisional) exits 1 with nothing moved.
 
 ## Session efficiency signals
 
