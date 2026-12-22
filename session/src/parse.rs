@@ -627,10 +627,9 @@ fn strip_teammate_frame(content: &str) -> Option<&str> {
     let end = framed.rfind(TEAMMATE_CLOSE)? + TEAMMATE_CLOSE.len();
     let (blocks, trailer) = framed.split_at(end);
     let trailer = trailer.trim_start();
-    PEER_FRAME_TRAILERS
-        .iter()
-        .any(|t| trailer.starts_with(t))
-        .then_some(blocks)
+    // The trailer is always one line; more lines are someone's own text, so nothing is cut.
+    let only_trailer = !trailer.contains('\n') && PEER_FRAME_TRAILERS.iter().any(|t| trailer.starts_with(t));
+    only_trailer.then_some(blocks)
 }
 
 /// Derive the report from a hand-back `origin.body`: drop the frame line (line 1, or line 2 after a

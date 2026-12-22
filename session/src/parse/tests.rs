@@ -654,6 +654,7 @@ fn text_that_is_not_a_whole_teammate_frame_is_kept() {
     for content in [
         format!("why does this say so?\n{WRAP_HEAD}\n{block}\n\n{TEAMMATE_TRAILER}"),
         format!("{WRAP_HEAD}\n{block}\n\nwhat does this mean?"),
+        format!("{WRAP_HEAD}\n{block}\n\n{TEAMMATE_TRAILER}\n\nExplain why this failed."),
         format!("{WRAP_HEAD}\n{block}"),
         format!("{WRAP_HEAD}\nno block here\n\n{TEAMMATE_TRAILER}"),
         block.to_string(),
