@@ -262,6 +262,15 @@ fn server_not_running_is_unavailable() {
 }
 
 #[test]
+fn server_not_running_without_a_message_is_unavailable() {
+    let stderr = r#"{"error":{"code":"server_not_running"}}"#;
+    assert_eq!(
+        read_output(&output(1, "", stderr)).unwrap_err(),
+        HerdrError::Unavailable("no herdr server is running".to_string())
+    );
+}
+
+#[test]
 fn any_other_failed_exit_is_failed() {
     let other_code = r#"{"error":{"code":"protocol_mismatch","message":"m"}}"#;
     assert_failed(read_output(&output(1, "", other_code)), "protocol_mismatch");

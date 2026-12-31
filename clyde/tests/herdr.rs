@@ -88,6 +88,7 @@ impl Fixture {
             .env("XDG_DATA_HOME", root.join("xdg-data"))
             .env("XDG_CACHE_HOME", root.join("xdg-cache"))
             .env("PATH", self.bin())
+            .env_remove("CLAUDE_CODE_PROJECT_DIR_NAME")
             .current_dir(&root);
         cmd
     }

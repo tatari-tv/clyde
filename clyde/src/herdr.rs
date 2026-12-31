@@ -133,7 +133,7 @@ struct ErrorResponse {
 #[derive(Deserialize)]
 struct ErrorBody {
     code: String,
-    message: String,
+    message: Option<String>,
 }
 
 impl HerdrIndex {
@@ -318,7 +318,11 @@ fn read_output(output: &Output) -> Result<HerdrIndex, HerdrError> {
         && let Ok(response) = serde_json::from_slice::<ErrorResponse>(&output.stderr)
         && response.error.code == SERVER_NOT_RUNNING
     {
-        return Err(HerdrError::Unavailable(response.error.message));
+        let cause = response
+            .error
+            .message
+            .unwrap_or_else(|| "no herdr server is running".to_string());
+        return Err(HerdrError::Unavailable(cause));
     }
     Err(HerdrError::failed(format!(
         "{SNAPSHOT_LABEL} failed ({}): {}",

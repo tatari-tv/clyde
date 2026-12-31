@@ -110,7 +110,7 @@ $ clyde session ls --herdr clyde
 **`clyde/src/main.rs` and `clyde/src/resume.rs`: wiring**
 
 - `cmd_ls` with `--herdr`: take the snapshot first, before the lazy reindex, so a bad name fails without waiting for a reindex. Reuse the same index for the labels.
-- `ls --herdr` compares the matched ids with the returned rows. If rows are missing, it prints one stderr line: how many open sessions are not listed, and the possible causes (not in the catalog, archived, or removed by another filter).
+- `ls --herdr` compares the matched ids with the returned rows. If rows are missing, it prints one stderr line: how many open sessions are not listed, and the possible causes (not in the catalog, archived, or removed by another filter or `--limit`).
 - `ls --herdr` shows every location of a returned session, not only the one that matched.
 - `cmd_ls` without `--herdr`, and `cmd_search`: query first. Take the snapshot only if there are rows to label.
 - `print_hits` and `print_records` take a `&HerdrIndex`. `print_record_line` prints the label after the location, with control characters stripped.
@@ -187,7 +187,7 @@ $ clyde session ls --herdr clyde
   - one session in two panes yields two locations.
   - ignored: a non-Claude pane, a pane with no `agent_session`, and a pane with a Claude session id whose `agent` is null.
   - an empty session id is `Failed`.
-  - the terminal label is `workspace/tab`, joins two locations, and drops an escape sequence placed in a tab name.
+  - the terminal label is `workspace/tab`, joins two locations, and strips control characters placed in a tab name.
   - a missing `workspaces` list is `Failed`; `server_not_running` is `Unavailable`.
 - Integration tests, `clyde/tests/herdr.rs`, with a fake `herdr` script first on `PATH` (the pattern in `clyde/tests/resume.rs`):
   - each row of the API Design table.
