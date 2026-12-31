@@ -34,6 +34,35 @@ clyde doctor                                                             # healt
 
 `clyde` owns one common global, `--log-level`, and passes it down to each tool.
 
+## Finding sessions by herdr tab
+
+If you run Claude Code inside [herdr](https://github.com/herdrdev/herdr), `clyde session ls --herdr <name>` lists the
+sessions open in the tab or workspace with that name:
+
+```
+$ clyde session ls --herdr clyde
+3f2a9c1e-...  clyde:main  Clyde/1
+  2026-03-14  42 Add retry backoff to the reindex
+```
+
+The label after `<repo:branch>` is `workspace/tab`. A session open in several panes shows each
+place, joined with `, `. `ls` and `search` label every open session, `resume` and `move` do the same
+in their no-TTY listings, and piped JSON carries a `herdr` array of `{workspace, tab}` on those
+sessions only.
+
+What it covers:
+
+- Sessions open in herdr right now, on this host. A closed tab cannot be found.
+- herdr has to report session ids for Claude: a pane with no id gets no label and no match.
+- The name matches a whole tab or workspace name, ignoring case. Unnamed tabs are numbers, so
+  `--herdr 1` can return many sessions.
+- `--herdr` combines with the other `ls` filters. If an open session under that name is left out
+  (not in the catalog, archived, or removed by a filter or `--limit`), stderr says how many.
+
+`--herdr` exits 1 when no tab or workspace has that name, or when herdr cannot be asked. Without
+the flag, a missing or stopped herdr changes nothing, and a broken one adds one warning line on
+stderr. The MCP server has no herdr lookup.
+
 ## Moving sessions
 
 `clyde session move <id|prefix|terms> --to <dir>` relocates one Claude Code session so it files

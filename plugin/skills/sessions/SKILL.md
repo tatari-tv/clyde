@@ -79,6 +79,30 @@ for a move, and without a TTY they print the candidates and exit 1. Every
 refusal (live session, occupied destination, cross work/personal scope, a
 target whose scope is still provisional) exits 1 with nothing moved.
 
+## herdr lookup is CLI-only
+
+`clyde session ls --herdr <name>` lists the sessions open right now in the herdr
+tab or workspace called `<name>` ("the session in my Clyde tab"). The MCP tools
+have no herdr lookup and their results carry no tab, so use the CLI for this even
+when the server is registered.
+
+```bash
+clyde session ls --herdr clyde    # ids of the sessions open under that name
+```
+
+- Matches a whole tab or workspace name, ignoring case. A name like `1` (an
+  unnamed tab) can return many sessions.
+- Covers only sessions open in herdr on this host, and only where herdr reports a
+  session id for Claude. A closed tab is not found: use `search` or `ls`.
+- Exit 1 means no tab or workspace has that name, or herdr could not be asked.
+  An empty list means the name exists with no listed session in it: check stderr
+  for a count of open sessions left out.
+- Piped `ls` and `search` JSON carry a `herdr` array of `{workspace, tab}` on
+  each open session. In `search` it sits on the `results[]` element, beside
+  `record`.
+
+Once you have the id, read it with `export` or `session_read` as above.
+
 ## Session efficiency signals
 
 `clyde efficiency` mines the JSONL logs for cache reuse, tokens/cost, compaction,

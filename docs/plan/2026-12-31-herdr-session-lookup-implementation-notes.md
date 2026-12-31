@@ -430,3 +430,26 @@
   }
 ]
 ```
+
+## Phase 3: Docs
+### Design decisions
+- The README section is its own heading ahead of "Moving sessions": `README.md`, "Finding sessions by herdr tab", because the README had no section on `ls` or `search` to extend.
+- The skill section sits after the `move` section: `plugin/skills/sessions/SKILL.md`, "herdr lookup is CLI-only", which matches how the other CLI-only verb is documented.
+- The README example uses the public name `clyde` and a made-up session id and title.
+
+### Deviations
+- Both files say more than the two facts the doc lists: the label format, the piped JSON key, the unlisted-session count, the exit 1 cases and the missing MCP lookup, all read from `clyde/src/herdr.rs` and `clyde/src/main.rs`.
+
+### Tradeoffs
+- The skill repeats a short form of the README's limits vs linking to the README: an installed plugin does not carry the README.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {"no-new-tests": "documentation text only: README.md and the sessions skill, with no code or behavior change"}
+]
+```
