@@ -359,6 +359,7 @@ fn cmd_ls(db: &Db, args: LsArgs, tz: common::DateTz) -> Result<()> {
         model: args.model,
         include_archived: args.include_archived,
         limit: args.limit,
+        session_ids: None,
     };
     let records = db.list(&filters)?;
     print_records(&records);

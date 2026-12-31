@@ -1387,3 +1387,75 @@ fn project_dirs_lists_each_cwd_still_on_disk_once() {
 
     assert_eq!(db.project_dirs().unwrap(), vec![kept]);
 }
+
+/// A catalog of three sessions, `UUID_A` the oldest and `UUID_C` the newest.
+fn three_aged_sessions() -> Db {
+    let db = Db::open_memory().unwrap();
+    for (id, modified) in [
+        (UUID_A, "2026-06-20T10:00:00Z"),
+        (UUID_B, "2026-06-21T10:00:00Z"),
+        (UUID_C, "2026-06-22T10:00:00Z"),
+    ] {
+        let mut p = parsed(id, "/tmp/a.jsonl");
+        p.modified = dt(modified);
+        db.upsert_session(&p, "desk").unwrap();
+    }
+    db
+}
+
+fn listed_ids(db: &Db, filters: Filters) -> Vec<String> {
+    db.list(&filters).unwrap().into_iter().map(|r| r.session_id).collect()
+}
+
+#[test]
+fn session_ids_filter_applies_before_limit() {
+    let db = three_aged_sessions();
+    let ids = listed_ids(
+        &db,
+        Filters {
+            session_ids: Some(vec![UUID_A.into()]),
+            limit: Some(1),
+            ..Default::default()
+        },
+    );
+    assert_eq!(ids, vec![UUID_A.to_string()]);
+}
+
+#[test]
+fn session_ids_empty_set_returns_no_rows() {
+    let db = three_aged_sessions();
+    let ids = listed_ids(
+        &db,
+        Filters {
+            session_ids: Some(Vec::new()),
+            ..Default::default()
+        },
+    );
+    assert!(ids.is_empty(), "got: {ids:?}");
+}
+
+#[test]
+fn session_ids_filter_combines_with_repo() {
+    let db = three_aged_sessions();
+    for id in [UUID_B, UUID_C] {
+        db.upsert_repo(
+            id,
+            None,
+            &common::repo::Resolved {
+                repo: "scottidler/loopr".into(),
+                source: common::repo::RepoSource::KnownPath,
+            },
+        )
+        .unwrap();
+    }
+    // UUID_A is in the set but not the repo; UUID_C is in the repo but not the set.
+    let ids = listed_ids(
+        &db,
+        Filters {
+            session_ids: Some(vec![UUID_A.into(), UUID_B.into()]),
+            repo: Some("loopr".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(ids, vec![UUID_B.to_string()]);
+}

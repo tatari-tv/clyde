@@ -262,6 +262,7 @@ impl SessionsMcpServer {
             model: req.model,
             include_archived: req.include_archived.unwrap_or(false),
             limit: Some(limit),
+            session_ids: None,
         };
 
         let records = Self::block_in_place_compat(|| -> Result<Vec<SessionRecord>, McpError> {

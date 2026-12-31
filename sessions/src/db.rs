@@ -1103,7 +1103,7 @@ fn rebuild_high_signal_fts_on(
     Ok(())
 }
 
-/// Append the `repo`/`since`/`until`/`tag`/`model`/`include_archived` WHERE predicates shared by
+/// Append the `repo`/`since`/`until`/`tag`/`model`/`include_archived`/`session_ids` WHERE predicates shared by
 /// [`Db::list`] and the Phase 3 bulk catalog read (`db::catalog::Db::catalog`), so the
 /// window/metadata filtering logic exists in exactly one place -- the two callers differ only in
 /// which columns they select over the same filtered row set. `sql` must already end in an open
@@ -1138,6 +1138,24 @@ fn append_filters(sql: &mut String, binds: &mut Vec<Box<dyn rusqlite::types::ToS
     if let Some(model) = &filters.model {
         sql.push_str(" AND s.model LIKE ?");
         binds.push(Box::new(format!("%{model}%")));
+    }
+    if let Some(ids) = &filters.session_ids {
+        append_session_ids_filter(sql, binds, ids);
+    }
+}
+
+/// Restrict to the given session ids. An empty set matches nothing rather than dropping the
+/// predicate, so "none of these" never widens into "all of them".
+fn append_session_ids_filter(sql: &mut String, binds: &mut Vec<Box<dyn rusqlite::types::ToSql>>, ids: &[String]) {
+    debug!("db::append_session_ids_filter: ids={}", ids.len());
+    if ids.is_empty() {
+        sql.push_str(" AND 0");
+        return;
+    }
+    let placeholders = vec!["?"; ids.len()].join(", ");
+    sql.push_str(&format!(" AND s.session_id IN ({placeholders})"));
+    for id in ids {
+        binds.push(Box::new(id.clone()));
     }
 }
 
