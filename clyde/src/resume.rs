@@ -11,7 +11,7 @@ use report::fmt::short_id;
 use sessions::{Db, Fallback, Filters, SearchResults, SessionRecord, SortBy};
 
 use crate::cli::ResumeArgs;
-use crate::{display_title, lazy_reindex, print_hits, print_records, record_location};
+use crate::{display_title, herdr, lazy_reindex, print_hits, print_records, record_location};
 use pick::PickOutcome;
 
 /// Exit status for a cancelled picker, matching fzf's own Esc / Ctrl-C code.
@@ -178,7 +178,7 @@ pub(crate) fn settle(resolution: Resolution, query: &[String]) -> Option<(String
             log::debug!("settle: {} candidates, header={header:?}", results.results.len());
             // Gate on stdin only: fzf draws on /dev/tty, so a piped stdout does not matter.
             if !std::io::stdin().is_terminal() {
-                print_hits(&results);
+                print_hits(&results, &herdr::labels_for(results.results.len()));
                 eprintln!(
                     "{} {}",
                     "✗".red(),
@@ -195,7 +195,7 @@ pub(crate) fn settle(resolution: Resolution, query: &[String]) -> Option<(String
                 std::process::exit(1);
             }
             if !std::io::stdin().is_terminal() {
-                print_records(&records);
+                print_records(&records, &herdr::labels_for(records.len()));
                 eprintln!("{} {}", "✗".red(), no_tty_recent_message(records.len()));
                 std::process::exit(1);
             }

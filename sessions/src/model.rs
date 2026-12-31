@@ -194,6 +194,9 @@ pub struct Filters {
     pub include_archived: bool,
     /// Cap on rows returned (most-recent first).
     pub limit: Option<usize>,
+    /// Only sessions whose id is in this set. `None` means no filter; an empty set matches nothing.
+    /// Applied before `limit`, so a cap can never drop a member for a newer non-member.
+    pub session_ids: Option<Vec<String>>,
 }
 
 /// One session's catalog row plus its RAW `efficiency_json` / `outcome_json` blobs and the three

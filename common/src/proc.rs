@@ -11,12 +11,13 @@
 //! `pub(crate)` to `pub` as a direct consequence of crossing the crate boundary; nothing about their
 //! runtime behavior changed.
 //!
-//! Two shapes, deliberately separate, because their I/O constraints are opposites:
+//! Two I/O shapes, deliberately separate, because their constraints are opposites:
 //!
 //! - [`run_bounded`] pipes stdio and drains it after the child exits. Correct only when the
 //!   combined output stays well under the OS pipe buffer (URLs, short stderr).
-//! - `run_with_payload` (added with the `claude` transport) wires a large stdin payload and large
-//!   captured output through temp FILES, so no pipe exists to fill and no drain can deadlock.
+//! - [`run_with_payload`] and [`run_to_file`] wire captured output through temp FILES, so no pipe
+//!   exists to fill and no drain can deadlock. The first also feeds a large stdin payload under the
+//!   `claude` ceiling; the second has no stdin and takes the caller's timeout.
 
 use eyre::{Context, Result, bail};
 use log::debug;
@@ -28,11 +29,9 @@ use wait_timeout::ChildExt;
 /// Wait for `child` up to `timeout`, killing AND reaping it on overrun or on a wait error.
 ///
 /// THE kill-then-reap sequence, which is the whole reason this module exists ("a child that is
-/// killed AND reaped on overrun rather than left to hang the render"). [`run_bounded`] and
-/// `run_with_payload` each hand-rolled it, and the two copies had already drifted: their wait-error
-/// bail messages carried different detail. `timeout_msg` is a closure rather than a string so the
-/// two callers keep their genuinely different overrun messages without either building one on the
-/// happy path.
+/// killed AND reaped on overrun rather than left to hang the render"). `timeout_msg` is a closure
+/// rather than a string so callers keep their genuinely different overrun messages without any of
+/// them building one on the happy path.
 fn wait_bounded(
     child: &mut Child,
     label: &str,
@@ -118,6 +117,65 @@ pub fn run_bounded(
     Ok(Output { status, stdout, stderr })
 }
 
+/// The temp files a child's stdout and stderr are written to. A file cannot fill the way a pipe
+/// does, so a child of any output size runs to completion with nobody draining it.
+struct OutputFiles {
+    stdout: tempfile::NamedTempFile,
+    stderr: tempfile::NamedTempFile,
+}
+
+impl OutputFiles {
+    /// Create both files and point `cmd`'s stdout and stderr at them.
+    fn attach(label: &str, cmd: &mut Command) -> Result<Self> {
+        let stdout =
+            tempfile::NamedTempFile::new().with_context(|| format!("failed to create stdout temp for {label}"))?;
+        let stderr =
+            tempfile::NamedTempFile::new().with_context(|| format!("failed to create stderr temp for {label}"))?;
+        let stdout_handle = stdout
+            .reopen()
+            .with_context(|| format!("failed to reopen stdout temp for {label}"))?;
+        let stderr_handle = stderr
+            .reopen()
+            .with_context(|| format!("failed to reopen stderr temp for {label}"))?;
+        cmd.stdout(Stdio::from(stdout_handle))
+            .stderr(Stdio::from(stderr_handle));
+        Ok(Self { stdout, stderr })
+    }
+
+    /// Read both files back. Call only after the child has exited.
+    fn collect(self, label: &str, status: ExitStatus) -> Result<Output> {
+        let stdout = std::fs::read(self.stdout.path()).with_context(|| format!("failed to read stdout of {label}"))?;
+        let stderr = std::fs::read(self.stderr.path()).with_context(|| format!("failed to read stderr of {label}"))?;
+        debug!(
+            "proc::OutputFiles::collect: label={label} status={:?} stdout bytes={} stderr bytes={}",
+            status.code(),
+            stdout.len(),
+            stderr.len()
+        );
+        Ok(Output { status, stdout, stderr })
+    }
+}
+
+/// Run a non-interactive command with no stdin, both output streams captured in temp FILES, under
+/// the caller's `timeout`; on overrun the child is killed and reaped. For commands whose output can
+/// exceed the OS pipe buffer and which need a ceiling of their own.
+///
+/// `spawn_err` maps a spawn failure only, so a temp-file failure never reads as a missing binary.
+pub fn run_to_file(
+    label: &str,
+    cmd: &mut Command,
+    timeout: Duration,
+    spawn_err: impl FnOnce(std::io::Error) -> eyre::Report,
+) -> Result<Output> {
+    debug!("proc::run_to_file: label={label} timeout={timeout:?}");
+    let output = OutputFiles::attach(label, cmd)?;
+    let mut child = cmd.stdin(Stdio::null()).spawn().map_err(spawn_err)?;
+    let status = wait_bounded(&mut child, label, timeout, || {
+        format!("{label} timed out after {timeout:?} and was killed")
+    })?;
+    output.collect(label, status)
+}
+
 /// Run `cmd` with `payload` on stdin and both output streams captured, all three wired to temp FILES
 /// rather than pipes, under the [`CLAUDE_TIMEOUT`] wall clock. No pipe exists, so no pipe can fill
 /// and no drain can deadlock. For large payloads and large output (the `claude -p` LLM call).
@@ -155,25 +213,8 @@ pub fn run_with_payload(
     let stdin_read = std::fs::File::open(stdin_file.path())
         .with_context(|| format!("failed to reopen stdin payload for {label}"))?;
 
-    let stdout_file =
-        tempfile::NamedTempFile::new().with_context(|| format!("failed to create stdout temp for {label}"))?;
-    let stderr_file =
-        tempfile::NamedTempFile::new().with_context(|| format!("failed to create stderr temp for {label}"))?;
-    let stdout_path = stdout_file.path().to_path_buf();
-    let stderr_path = stderr_file.path().to_path_buf();
-    let stdout_handle = stdout_file
-        .reopen()
-        .with_context(|| format!("failed to reopen stdout temp for {label}"))?;
-    let stderr_handle = stderr_file
-        .reopen()
-        .with_context(|| format!("failed to reopen stderr temp for {label}"))?;
-
-    let mut child = cmd
-        .stdin(Stdio::from(stdin_read))
-        .stdout(Stdio::from(stdout_handle))
-        .stderr(Stdio::from(stderr_handle))
-        .spawn()
-        .map_err(spawn_err)?;
+    let output = OutputFiles::attach(label, cmd)?;
+    let mut child = cmd.stdin(Stdio::from(stdin_read)).spawn().map_err(spawn_err)?;
 
     let status = wait_bounded(&mut child, label, CLAUDE_TIMEOUT, || {
         format!(
@@ -181,17 +222,7 @@ pub fn run_with_payload(
              complete, so no artifact was written"
         )
     })?;
-
-    // The child has exited and both streams were files, so these reads cannot block.
-    let stdout = std::fs::read(&stdout_path).with_context(|| format!("failed to read stdout of {label}"))?;
-    let stderr = std::fs::read(&stderr_path).with_context(|| format!("failed to read stderr of {label}"))?;
-    debug!(
-        "proc::run_with_payload: label={label} status={:?} stdout bytes={} stderr bytes={}",
-        status.code(),
-        stdout.len(),
-        stderr.len()
-    );
-    Ok(Output { status, stdout, stderr })
+    output.collect(label, status)
 }
 
 #[cfg(test)]

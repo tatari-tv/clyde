@@ -89,3 +89,43 @@ fn claude_timeout_is_far_wider_than_the_pandoc_ceiling() {
         "keep meaningful headroom over the 204s worst observed generation"
     );
 }
+
+#[test]
+fn run_to_file_returns_stdout_larger_than_the_pipe_buffer_whole() {
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c").arg("yes abcdefghij | head -c 204800");
+    let out = run_to_file("flood (test)", &mut cmd, Duration::from_secs(10), |e| {
+        eyre::eyre!("{e}")
+    })
+    .unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout.len(), 200 * 1024);
+}
+
+#[test]
+fn run_to_file_kills_a_child_that_outlives_the_timeout() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let marker = dir.path().join("survived");
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c").arg("sleep 1; : > \"$1\"").arg("sh").arg(&marker);
+    let err = run_to_file("slow (test)", &mut cmd, Duration::from_millis(100), |e| {
+        eyre::eyre!("{e}")
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("timed out"), "got: {err}");
+    // Outlast the child's sleep: a child that was not killed writes the marker by now.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!marker.exists(), "the child ran on after the timeout");
+}
+
+#[test]
+fn run_to_file_maps_a_spawn_failure_through_the_callers_closure() {
+    let mut cmd = Command::new("definitely-not-a-real-binary-xyz");
+    let err = run_to_file("missing (test)", &mut cmd, Duration::from_secs(1), |e| {
+        eyre::eyre!("caller-specific message: {:?}", e.kind())
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("caller-specific message: NotFound"), "got: {err}");
+}

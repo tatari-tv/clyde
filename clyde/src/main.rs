@@ -9,6 +9,7 @@
 mod bootstrap;
 mod cli;
 mod doctor;
+mod herdr;
 mod projects;
 mod relocate;
 mod resume;
@@ -31,6 +32,7 @@ use log::{LevelFilter, debug, error, warn};
 use report::fmt::short_id;
 
 use cli::{Cli, Command, EnrichArgs, ExportArgs, LsArgs, ReindexArgs, SearchArgs, SessionsCommand, StageArgs, TagArgs};
+use herdr::HerdrIndex;
 
 /// The default log level when `--log-level` is unset, for EVERY arm.
 ///
@@ -340,11 +342,13 @@ fn cmd_search(db: &Db, args: SearchArgs) -> Result<()> {
     lazy_reindex(db, args.no_reindex);
     let query = args.query.join(" ");
     let results = db.search(&query, args.limit, args.include_archived, args.sort.into())?;
-    print_hits(&results);
+    print_hits(&results, &herdr::labels_for(results.results.len()));
     Ok(())
 }
 
 fn cmd_ls(db: &Db, args: LsArgs, tz: common::DateTz) -> Result<()> {
+    // Before the reindex, so a bad name fails without waiting for one.
+    let found = args.herdr.as_deref().map(herdr::find).transpose()?;
     lazy_reindex(db, args.no_reindex);
     let since = match args.since.as_deref() {
         Some(s) => Some(sessions::parse_since(s, tz)?),
@@ -359,9 +363,19 @@ fn cmd_ls(db: &Db, args: LsArgs, tz: common::DateTz) -> Result<()> {
         model: args.model,
         include_archived: args.include_archived,
         limit: args.limit,
+        session_ids: found.as_ref().map(|f| f.session_ids.clone()),
     };
     let records = db.list(&filters)?;
-    print_records(&records);
+    let index = match found {
+        Some(found) => {
+            if let Some(message) = found.unlisted_message(&records) {
+                eprintln!("{message}");
+            }
+            found.index
+        }
+        None => herdr::labels_for(records.len()),
+    };
+    print_records(&records, &index);
     Ok(())
 }
 
@@ -966,9 +980,12 @@ pub(crate) fn lazy_reindex(db: &Db, skip: bool) {
 /// Resolved Decisions). TTY output stays the existing per-hit listing, plus a one-line notice when
 /// the results are an AND->OR fallback and another when the hit list was truncated to fit the
 /// response size cap.
-pub(crate) fn print_hits(results: &SearchResults) {
+pub(crate) fn print_hits(results: &SearchResults, herdr: &HerdrIndex) {
     if !std::io::stdout().is_terminal() {
-        print_json(results);
+        match herdr.labeled_hits(results) {
+            Some(labeled) => print_json(&labeled),
+            None => print_json(results),
+        }
         return;
     }
     if results.fallback == Some(Fallback::Or) {
@@ -988,7 +1005,7 @@ pub(crate) fn print_hits(results: &SearchResults) {
             MatchSource::Body => "○".dimmed(),
         };
         print!("{marker} ");
-        print_record_line(&hit.record, msgs_width);
+        print_record_line(&hit.record, msgs_width, herdr);
         if !hit.snippet.is_empty() {
             println!("{RECORD_INDENT}{}", hit.snippet.as_str().dimmed());
         }
@@ -1001,9 +1018,12 @@ pub(crate) fn print_hits(results: &SearchResults) {
     }
 }
 
-pub(crate) fn print_records(records: &[SessionRecord]) {
+pub(crate) fn print_records(records: &[SessionRecord], herdr: &HerdrIndex) {
     if !std::io::stdout().is_terminal() {
-        print_json(records);
+        match herdr.labeled_records(records) {
+            Some(labeled) => print_json(&labeled),
+            None => print_json(records),
+        }
         return;
     }
     if records.is_empty() {
@@ -1012,7 +1032,7 @@ pub(crate) fn print_records(records: &[SessionRecord]) {
     }
     let msgs_width = msgs_column_width(records.iter().map(|r| r.n_msgs));
     for rec in records {
-        print_record_line(rec, msgs_width);
+        print_record_line(rec, msgs_width, herdr);
     }
 }
 
@@ -1043,11 +1063,12 @@ fn truncate_title(raw: &str) -> String {
 }
 
 /// Two lines per session. First line: the full session ID (never truncated or wrapped, so it can
-/// be copied verbatim into other clyde commands) followed by `<repo:branch>[tags] (archived)`.
+/// be copied verbatim into other clyde commands) followed by `<repo:branch>  <herdr
+/// workspace/tab>[tags] (archived)`, the herdr part only when the session is open there.
 /// Second line, indented: `<date>  <n>  <title>`. Stacking keeps the un-truncatable ID off the
 /// width budget so narrow terminals don't wrap it.
 /// `msgs_width` right-justifies the message count so the title column lines up across rows.
-fn print_record_line(rec: &SessionRecord, msgs_width: usize) {
+fn print_record_line(rec: &SessionRecord, msgs_width: usize, herdr: &HerdrIndex) {
     let title = display_title(rec);
     let date = rec.modified.strftime("%Y-%m-%d");
     let tags = if rec.tags.is_empty() {
@@ -1057,10 +1078,15 @@ fn print_record_line(rec: &SessionRecord, msgs_width: usize) {
     };
     let archived = if rec.archived { " (archived)".red().to_string() } else { String::new() };
     let location = record_location(rec);
+    let open_in = match herdr.terminal_label(&rec.session_id) {
+        Some(label) => format!("  {}", label.magenta()),
+        None => String::new(),
+    };
     println!(
-        "{}  {}{}{}",
+        "{}  {}{}{}{}",
         rec.session_id.yellow(),
         location.cyan(),
+        open_in,
         tags.green(),
         archived,
     );

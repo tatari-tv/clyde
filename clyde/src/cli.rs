@@ -206,6 +206,11 @@ pub struct LsArgs {
     /// Substring match against the model id.
     #[arg(long)]
     pub model: Option<String>,
+    /// Only sessions open right now in the herdr tab or workspace with this name.
+    ///
+    /// Matches the whole name, ignoring case. Fails if herdr is not running or nothing has that name.
+    #[arg(long, value_name = "NAME")]
+    pub herdr: Option<String>,
     /// Cap on rows.
     #[arg(long)]
     pub limit: Option<usize>,
