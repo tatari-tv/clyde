@@ -7,6 +7,8 @@
 //! is the no-TTY case. The TTY case runs clyde under util-linux `script` with a stub `fzf` that
 //! picks the first row.
 
+mod common;
+
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -109,6 +111,7 @@ fn fixture() -> Fixture {
     )
     .unwrap();
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    common::stub_herdr_not_running(&stub_dir);
 
     Fixture {
         tmp,

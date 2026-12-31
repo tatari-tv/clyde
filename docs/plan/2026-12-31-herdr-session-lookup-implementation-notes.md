@@ -61,3 +61,372 @@
   }
 ]
 ```
+
+## Phase 2: herdr module, flag and labels
+### Design decisions
+- Two entry points, one per failure policy: `clyde/src/herdr.rs:find` for `--herdr`, where every way of not knowing is an error, and `labels_for` for unflagged listings, which never fails. The callers in `main.rs` and `resume.rs` stay one line each.
+- The JSON insertion is one generic function: `clyde/src/herdr.rs:HerdrIndex::labeled`, used by `labeled_records` and `labeled_hits`. `None` means no listed session is open, and the printer then takes the old `print_json` path.
+- The "no herdr server is running" text is herdr's own message, passed through by `read_output`, so it also names the socket.
+- A failure cause has its control characters replaced by spaces (`HerdrError::failed`), because it can quote herdr's stderr and the warning must stay one line.
+- The test stub is `clyde/tests/common/mod.rs:stub_herdr`, shared by `herdr.rs`, `search.rs`, `resume.rs` and `move.rs`. In `herdr.rs` and `search.rs` the stub directory is the whole `PATH`, so a live herdr cannot be reached even if the stub is missing. No other test file runs `ls`, `search`, `resume` or `move`.
+
+### Deviations
+- The doc's test list says the terminal label "drops an escape sequence". The code strips control characters, which is what the Architecture and Security sections say. For `ESC[2J` the ESC goes and `[2J` stays as plain text, which a terminal cannot act on.
+- The unlisted-sessions line also names `--limit` as a cause. The doc lists three causes, but `--limit 1` on a name with two open sessions drops one as well.
+- Extra tests beyond the list: the 2 s timeout, no herdr call when there are no rows, the order of name check and reindex, the terminal output, and the no-query `resume` list.
+
+### Tradeoffs
+- `agent_session.agent`, `kind` and `value` are required strings, vs optional ones: a renamed field in a new herdr is then a visible `Failed`, not a silently empty index.
+- Unflagged commands ask herdr after the query, vs always asking first: no herdr process when there is nothing to label.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a pane whose Claude has exited still counts as open",
+    "file": "clyde/src/herdr.rs",
+    "old": "if pane.agent.as_deref() != Some(CLAUDE) {",
+    "new": "if pane.agent.as_deref() == Some(\"no-such-agent\") {",
+    "run": "cargo test -p clyde herdr",
+    "tests": [
+      "pane_whose_claude_has_exited_is_ignored"
+    ]
+  },
+  {
+    "break": "clyde looks for another agent's panes",
+    "file": "clyde/src/herdr.rs",
+    "old": "const CLAUDE: &str = \"claude\";",
+    "new": "const CLAUDE: &str = \"codex\";",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "pane_running_another_agent_is_ignored"
+    ]
+  },
+  {
+    "break": "the agent of agent_session is not checked",
+    "file": "clyde/src/herdr.rs",
+    "old": "session.agent != CLAUDE || ",
+    "new": "",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "claude_pane_with_another_agents_session_is_ignored"
+    ]
+  },
+  {
+    "break": "agent_session.kind path is read as a session id",
+    "file": "clyde/src/herdr.rs",
+    "old": "const SESSION_ID_KIND: &str = \"id\";",
+    "new": "const SESSION_ID_KIND: &str = \"path\";",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "claude_session_that_is_not_an_id_is_ignored"
+    ]
+  },
+  {
+    "break": "a Claude pane with no agent_session is an error",
+    "file": "clyde/src/herdr.rs",
+    "old": "            pane.pane_id\n        );\n        return Ok(None);",
+    "new": "            pane.pane_id\n        );\n        return Err(HerdrError::failed(\"no session id\"));",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "claude_pane_without_an_agent_session_is_ignored"
+    ]
+  },
+  {
+    "break": "an empty session id is accepted",
+    "file": "clyde/src/herdr.rs",
+    "old": "if session.value.is_empty() {",
+    "new": "if false {",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "empty_session_id_is_failed"
+    ]
+  },
+  {
+    "break": "a Claude pane with an unknown tab or workspace is skipped",
+    "file": "clyde/src/herdr.rs",
+    "old": ") else {\n                return Err(",
+    "new": ") else {\n                if true {\n                    continue;\n                }\n                return Err(",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "claude_pane_with_an_unknown_tab_or_workspace_is_failed"
+    ]
+  },
+  {
+    "break": "a missing list reads as empty",
+    "file": "clyde/src/herdr.rs",
+    "old": "    workspaces: Vec<Workspace>,\n    tabs: Vec<Tab>,\n    panes: Vec<Pane>,",
+    "new": "    #[serde(default)]\n    workspaces: Vec<Workspace>,\n    #[serde(default)]\n    tabs: Vec<Tab>,\n    #[serde(default)]\n    panes: Vec<Pane>,",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "a_missing_list_is_failed"
+    ]
+  },
+  {
+    "break": "matching is case-sensitive",
+    "file": "clyde/src/herdr.rs",
+    "old": "let name = name.to_lowercase();\n        let is_match = |label: &str| label.to_lowercase() == name;",
+    "new": "let is_match = |label: &str| label == name;",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "matches_ignoring_case",
+      "herdr_flag_with_a_custom_tab_name_lists_only_its_session"
+    ]
+  },
+  {
+    "break": "matching is by substring",
+    "file": "clyde/src/herdr.rs",
+    "old": "label.to_lowercase() == name;",
+    "new": "label.to_lowercase().contains(&name);",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "matches_the_whole_label_only"
+    ]
+  },
+  {
+    "break": "an unknown name matches no sessions instead of failing",
+    "file": "clyde/src/herdr.rs",
+    "old": "if !self.labels.iter()",
+    "new": "if false && !self.labels.iter()",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "unknown_name_is_no_such_label",
+      "herdr_flag_with_an_unknown_name_fails_and_names_it"
+    ]
+  },
+  {
+    "break": "only labels with an open session are known",
+    "file": "clyde/src/herdr.rs",
+    "old": "workspaces\n            .values()\n            .chain(tabs.values())\n            .map(|l| l.to_string())\n            .collect();",
+    "new": "sessions.values().flatten().flat_map(|l| [l.workspace.clone(), l.tab.clone()]).collect();",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "label_with_no_claude_session_matches_no_sessions",
+      "herdr_flag_with_no_claude_session_in_the_match_lists_nothing"
+    ]
+  },
+  {
+    "break": "tab labels are not matched",
+    "file": "clyde/src/herdr.rs",
+    "old": " || is_match(&l.tab)",
+    "new": "",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "matches_a_tab_label",
+      "two_tabs_with_the_same_label_return_both_sessions",
+      "herdr_flag_with_a_custom_tab_name_lists_only_its_session"
+    ]
+  },
+  {
+    "break": "workspace labels are not matched",
+    "file": "clyde/src/herdr.rs",
+    "old": "is_match(&l.workspace) || ",
+    "new": "",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "matches_a_workspace_label",
+      "herdr_flag_with_a_workspace_name_lists_only_its_session"
+    ]
+  },
+  {
+    "break": "only the last location of a session is kept",
+    "file": "clyde/src/herdr.rs",
+    "old": "locations.push(location);",
+    "new": "*locations = vec![location];",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "one_session_in_two_panes_has_two_locations_in_pane_order",
+      "herdr_flag_shows_every_location_of_a_returned_session"
+    ]
+  },
+  {
+    "break": "duplicate locations are kept",
+    "file": "clyde/src/herdr.rs",
+    "old": "if !locations.contains(&location) {",
+    "new": "if true {",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "one_session_in_two_panes_of_one_tab_has_one_location"
+    ]
+  },
+  {
+    "break": "the terminal label is tab/workspace",
+    "file": "clyde/src/herdr.rs",
+    "old": "format!(\"{}/{}\", l.workspace, l.tab)",
+    "new": "format!(\"{}/{}\", l.tab, l.workspace)",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "terminal_label_is_workspace_slash_tab",
+      "herdr_label_follows_the_location_on_a_terminal"
+    ]
+  },
+  {
+    "break": "control characters reach the terminal",
+    "file": "clyde/src/herdr.rs",
+    "old": "Some(label.replace(char::is_control, \"\"))",
+    "new": "Some(label)",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "terminal_label_strips_control_characters"
+    ]
+  },
+  {
+    "break": "a stopped server is a failure, so unflagged commands warn",
+    "file": "clyde/src/herdr.rs",
+    "old": "const SERVER_NOT_RUNNING: &str = \"server_not_running\";",
+    "new": "const SERVER_NOT_RUNNING: &str = \"server_gone\";",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "server_not_running_is_unavailable",
+      "herdr_with_nothing_to_label_leaves_ls_and_search_byte_identical"
+    ]
+  },
+  {
+    "break": "the exit status is not checked for a stopped server",
+    "file": "clyde/src/herdr.rs",
+    "old": "if output.status.code() == Some(1)",
+    "new": "if true",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "any_other_failed_exit_is_failed"
+    ]
+  },
+  {
+    "break": "unparseable output reads as nothing open",
+    "file": "clyde/src/herdr.rs",
+    "old": "return HerdrIndex::parse(&output.stdout);",
+    "new": "return Ok(HerdrIndex::parse(&output.stdout).unwrap_or_default());",
+    "run": "cargo test -p clyde --bin clyde herdr::",
+    "tests": [
+      "unparseable_stdout_is_failed"
+    ]
+  },
+  {
+    "break": "a failure cause keeps its newlines",
+    "file": "clyde/src/herdr.rs",
+    "old": "cause.to_string().replace(char::is_control, \" \").trim().to_string()",
+    "new": "cause.to_string()",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "failed_cause_is_one_line_without_control_characters",
+      "herdr_failure_warns_once_and_leaves_ls_and_search_unlabeled"
+    ]
+  },
+  {
+    "break": "a missing binary is a failure",
+    "file": "clyde/src/herdr.rs",
+    "old": "HerdrError::Unavailable(\"`herdr` is not on PATH\".to_string())",
+    "new": "HerdrError::failed(\"spawn failed\")",
+    "run": "cargo test -p clyde --no-fail-fast herdr",
+    "tests": [
+      "only_a_missing_binary_is_unavailable_at_spawn",
+      "herdr_flag_fails_when_herdr_is_unavailable"
+    ]
+  },
+  {
+    "break": "--herdr treats a failed lookup as nothing open",
+    "file": "clyde/src/herdr.rs",
+    "old": "let index = snapshot().map_err(|e| eyre::eyre!(\"cannot look up {name:?} in herdr: {e}\"))?;",
+    "new": "let index = labels_for(1);",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_flag_fails_when_the_snapshot_fails",
+      "herdr_flag_fails_when_herdr_is_unavailable"
+    ]
+  },
+  {
+    "break": "ls --herdr does not filter in the query",
+    "file": "clyde/src/main.rs",
+    "old": "session_ids: found.as_ref().map(|f| f.session_ids.clone()),",
+    "new": "session_ids: None,",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_flag_match_is_not_lost_to_limit"
+    ]
+  },
+  {
+    "break": "unlisted sessions are not reported",
+    "file": "clyde/src/herdr.rs",
+    "old": "if unlisted == 0 {",
+    "new": "if true {",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_flag_counts_open_sessions_that_are_not_listed"
+    ]
+  },
+  {
+    "break": "the reindex runs before the name is checked",
+    "file": "clyde/src/main.rs",
+    "old": "let found = args.herdr.as_deref().map(herdr::find).transpose()?;\n    lazy_reindex(db, args.no_reindex);",
+    "new": "lazy_reindex(db, args.no_reindex);\n    let found = args.herdr.as_deref().map(herdr::find).transpose()?;",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_flag_with_an_unknown_name_fails_before_the_lazy_reindex"
+    ]
+  },
+  {
+    "break": "ls is not labeled",
+    "file": "clyde/src/main.rs",
+    "old": "None => herdr::labels_for(records.len()),",
+    "new": "None => HerdrIndex::default(),",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_labels_the_open_sessions_in_ls_and_changes_nothing_else"
+    ]
+  },
+  {
+    "break": "search is not labeled",
+    "file": "clyde/src/main.rs",
+    "old": "print_hits(&results, &herdr::labels_for(results.results.len()));",
+    "new": "print_hits(&results, &HerdrIndex::default());",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_labels_the_open_sessions_in_search_beside_the_record"
+    ]
+  },
+  {
+    "break": "the resume and move candidates are not labeled",
+    "file": "clyde/src/resume.rs",
+    "old": "print_hits(&results, &herdr::labels_for(results.results.len()));",
+    "new": "print_hits(&results, &herdr::HerdrIndex::default());",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_labels_match_between_search_and_the_resume_and_move_candidates"
+    ]
+  },
+  {
+    "break": "the recent list is not labeled",
+    "file": "clyde/src/resume.rs",
+    "old": "print_records(&records, &herdr::labels_for(records.len()));",
+    "new": "print_records(&records, &herdr::HerdrIndex::default());",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_labels_match_between_ls_and_the_resume_recent_list"
+    ]
+  },
+  {
+    "break": "herdr is asked with no rows to label",
+    "file": "clyde/src/herdr.rs",
+    "old": "if rows == 0 {",
+    "new": "if rows == usize::MAX {",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_is_not_asked_when_there_are_no_rows_to_label"
+    ]
+  },
+  {
+    "break": "a hung herdr is waited on for longer",
+    "file": "clyde/src/herdr.rs",
+    "old": "Duration::from_secs(2)",
+    "new": "Duration::from_secs(4)",
+    "run": "cargo test -p clyde --test herdr",
+    "tests": [
+      "herdr_that_hangs_is_killed_and_reported_as_a_failure"
+    ]
+  }
+]
+```

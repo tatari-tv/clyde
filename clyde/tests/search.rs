@@ -5,6 +5,8 @@
 //! breaking change for scripted consumers (design doc, Resolved Decisions). Driven through the
 //! real `clyde` binary so the JSON asserted here is exactly what a piped consumer receives.
 
+mod common;
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -42,8 +44,11 @@ fn run_search(db_path: &Path, projects: &Path, terms: &[&str]) -> serde_json::Va
     args.extend(terms.iter().map(|t| t.to_string()));
     args.push("--no-reindex".to_string());
 
+    let stub_dir = db_path.with_file_name("bin");
+    common::stub_herdr_not_running(&stub_dir);
     let search = std::process::Command::new(bin)
         .args(&args)
+        .env("PATH", &stub_dir)
         .output()
         .expect("clyde session search should run");
     assert!(search.status.success(), "search failed: {:?}", search);

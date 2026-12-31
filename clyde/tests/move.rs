@@ -5,6 +5,8 @@
 //! that, the whole claude dir lives in the tempdir (`<tmp>/claude/{projects,sessions}`) and `HOME` and
 //! the XDG roots point into it, so the user's real `clyde.yml` and catalog never reach a test.
 
+mod common;
+
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -47,6 +49,7 @@ impl Fixture {
         )
         .unwrap();
         fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        common::stub_herdr_not_running(&stub_dir);
         Self {
             db_path: root.join("sessions.db"),
             tmp,
